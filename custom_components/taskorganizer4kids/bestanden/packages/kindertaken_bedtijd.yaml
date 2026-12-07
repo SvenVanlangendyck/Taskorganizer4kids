@@ -1,0 +1,123 @@
+# Bedtijd kinderen (ouder 02/12): "gaan slapen" = uur van LEZEN IN BED uit het avondschema van het gezin
+# (sensor.kindertaken_instellingen → instellingen.slaapSchema = { leeftijd: [lezen week, licht uit week, lezen weekend,
+# licht uit weekend] }) volgens de leeftijd van het kind (instellingen.kinderen[].leeftijd); weekend = vrijdag- en
+# zaterdagavond, en in de VAKANTIE elke avond (instellingen.vakantieTot = laatste vakantiedag 'YYYY-MM-DD', of een vrije dag uit
+# de agenda: sensor.kindertaken_vrije_dagen; een avond telt als de dag erna nog vakantie is — knop 🏫/🏖️ met pincode op het Cockpit-tabblad 😴 Slapen).
+# ⏰ Later vandaag: instellingen.slaapExtra = { dag: 'YYYY-MM-DD', min, kinderen: [ids] (ontbreekt = iedereen) } (knop met pincode op 😴 Slapen).
+# Uitzondering per dag: instellingen.slapen = { kind-id: [zo, ma, di, wo, do, vr, za] } ('HH:MM' of '').
+# Op dat uur (elke minuut nagekeken), enkel voor kinderen die thuis zijn (attribuut weg van sensor.kindertaken_punten_<id>):
+#   1. event kindertaken_bedtijd (kinderen = ids) → binary_sensor.kindertaken_bedtijd 30 s aan
+#      (kindertaken_config.yaml) → de tablet springt naar het tabblad 😴 Slapen (na 3 min terug);
+#   2. scherm van de kiosk aan (ADB WAKEUP);
+#   3. kiosk zegt "Lotte, het is tijd om te gaan slapen. Slaapwel!" (script.kindertaken_zeg, enkel kiosk, 95 %).
+# Uit de recorder (configuration.yaml).
+automation:
+  - id: kindertaken_bedtijd
+    alias: Kindertaken bedtijd
+    description: Op het uur van lezen in bed zegt de kiosk dat het tijd is om te gaan slapen, en de tablet toont het Slapen-tabblad.
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    variables:
+      kinderen: >-
+        {% set i = state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} %}
+        {% set sl = i.get('slapen') or {} %}
+        {% set sch = i.get('slaapSchema') or {} %}
+        {% set dag = (now().weekday() + 1) % 7 %}
+        {% set tot = i.get('vakantieTot') or '' %}
+        {% set morgen = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
+        {% set we = dag in [5, 6] or (tot != '' and morgen <= tot) or morgen in (state_attr('sensor.kindertaken_vrije_dagen', 'dagen') or []) %}
+        {% set hm = now().strftime('%H:%M') %}
+        {% set ex = i.get('slaapExtra') or {} %}
+        {% set plus = (ex.get('min') | int(0)) if ex.get('dag') == now().strftime('%Y-%m-%d') else 0 %}
+        {% set ns = namespace(n=[]) %}
+        {% for k in i.get('kinderen', []) %}
+          {% set eigen = sl.get(k.id) or [] %}
+          {% set eigen = eigen[dag] if eigen | count > dag else '' %}
+          {% set rij = sch.get((k.leeftijd | int(0)) | string) %}
+          {% set uur = eigen if eigen else (rij[2 if we else 0] if rij else '') %}
+          {% if uur and plus and (ex.get('kinderen') is not iterable or ex.get('kinderen') is string or k.id in ex.get('kinderen')) %}
+            {% set m = (uur[:2] | int) * 60 + (uur[3:5] | int) + plus %}
+            {% set uur = '%02d:%02d' % (((m // 60) % 24), (m % 60)) %}
+          {% endif %}
+          {% if uur == hm and not state_attr('sensor.kindertaken_punten_' ~ k.id, 'weg') %}
+            {% set ns.n = ns.n + [{'id': k.id, 'naam': k.naam}] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.n }}
+      namen: "{{ kinderen | map(attribute='naam') | list }}"
+    conditions:
+      - condition: template
+        value_template: "{{ kinderen | count > 0 }}"
+    actions:
+      - event: kindertaken_bedtijd
+        event_data:
+          kinderen: "{{ kinderen | map(attribute='id') | list }}"
+      - action: script.kindertaken_wek
+        continue_on_error: true
+      # 🔕 stil voor de rest van de dag (instellingen.stilTot = vandaag): wel regenboog + Slapen-tabblad, niets zeggen
+      - condition: template
+        value_template: "{{ (state_attr('sensor.kindertaken_instellingen', 'instellingen') or {}).get('stilTot') != now().strftime('%Y-%m-%d') }}"
+      - action: script.kindertaken_zeg
+        continue_on_error: true
+        data:
+          tekst: >-
+            {{ (namen[:-1] | join(', ') ~ ' en ' ~ namen[-1]) if namen | count > 1 else namen[0] }}, het is tijd om te gaan slapen. Slaapwel!
+
+  # Licht uit (ouder 02/12): op het uur van LICHT UIT uit hetzelfde avondschema (kolom 2 week / 4 weekend; met een eigen uur
+  # per dag schuift licht uit even ver mee, ⏰ Later vandaag telt ook) gaan de lampen op de kamer van dat kind uit —
+  # enkel als het kind thuis is en enkel wat nog aan staat. Welke lampen: variabele lampen hieronder
+  # (welke lampen: Instellingen → Taskorganizer4kids → Configureren → Lampen per kind).
+  - id: kindertaken_licht_uit
+    alias: Kindertaken licht uit
+    description: Op het uur van licht uit (avondschema) gaan de lampen op de kamer van het kind uit.
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    variables:
+      lampen: "{{ state_attr('sensor.kindertaken_config', 'lampen') or {} }}"
+      uit: >-
+        {% set i = state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} %}
+        {% set sl = i.get('slapen') or {} %}
+        {% set sch = i.get('slaapSchema') or {} %}
+        {% set dag = (now().weekday() + 1) % 7 %}
+        {% set tot = i.get('vakantieTot') or '' %}
+        {% set morgen = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
+        {% set we = dag in [5, 6] or (tot != '' and morgen <= tot) or morgen in (state_attr('sensor.kindertaken_vrije_dagen', 'dagen') or []) %}
+        {% set hm = now().strftime('%H:%M') %}
+        {% set ex = i.get('slaapExtra') or {} %}
+        {% set plus = (ex.get('min') | int(0)) if ex.get('dag') == now().strftime('%Y-%m-%d') else 0 %}
+        {% set ns = namespace(n=[]) %}
+        {% for k in i.get('kinderen', []) if lampen.get(k.id) %}
+          {% set rij = sch.get((k.leeftijd | int(0)) | string) %}
+          {% set m = none %}
+          {% if rij %}
+            {% set bed = rij[2 if we else 0] %}
+            {% set licht = rij[3 if we else 1] %}
+            {% set m = (licht[:2] | int) * 60 + (licht[3:5] | int) %}
+            {% set eigen = sl.get(k.id) or [] %}
+            {% set eigen = eigen[dag] if eigen | count > dag else '' %}
+            {% if eigen and eigen is match('^\d\d:\d\d$') %}
+              {% set m = m - ((bed[:2] | int) * 60 + (bed[3:5] | int)) + (eigen[:2] | int) * 60 + (eigen[3:5] | int) %}
+            {% endif %}
+            {% if plus and (ex.get('kinderen') is not iterable or ex.get('kinderen') is string or k.id in ex.get('kinderen')) %}
+              {% set m = m + plus %}
+            {% endif %}
+          {% endif %}
+          {% if m is not none and '%02d:%02d' % (((m // 60) % 24), (m % 60)) == hm
+                and not state_attr('sensor.kindertaken_punten_' ~ k.id, 'weg') %}
+            {% set ns.n = ns.n + (lampen[k.id] | select('is_state', 'on') | list) %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.n }}
+    conditions:
+      - condition: template
+        value_template: "{{ uit | count > 0 }}"
+    actions:
+      - action: homeassistant.turn_off
+        target:
+          entity_id: "{{ uit }}"

@@ -1,0 +1,228 @@
+# 🧭 Routine kinderen (ouder 02/12): Cockpit-tabblad Routine (www/kindertaken-card.js, scherm: routine) = per kind een kolom
+# met de stappen van het moment (ochtend / na school / avond). Instellingen in sensor.kindertaken_instellingen → instellingen:
+#   routine = { vertrek: 'HH:MM', vertrekKind: { kid: 'HH:MM' } (eigen vertrek, bv. bus), kiosk: { ochtend, naschool, avond: 'HH:MM' of '' } }   (ontbreekt = 07:45 / 06:30, 16:00, 18:00); ochtendTot = scherm aan tot (std 08:30)
+#   routines = { kind-id: { ochtend: [stappen], … } }   (enkel de kaart gebruikt die)
+# Schooldag = ma–vr, geen vrije dag uit de agenda (sensor.kindertaken_vrije_dagen) en niet in de vakantie (instellingen.vakantieTot = laatste vakantiedag, knop 🏫/🏖️ op 😴 Slapen).
+# Elke minuut, enkel als er minstens één kind thuis is (attribuut weg van sensor.kindertaken_punten_<id>):
+#   - op het kiosk-uur van een moment (ochtend en na school enkel op schooldagen, avond elke dag): event kindertaken_routine
+#     → binary_sensor.kindertaken_routine 30 s aan (attribuut moment) → de kiosk springt naar het tabblad 🧭 Routine
+#     (wachter in de kaart-module, enkel gebruiker Kiosk) + scherm aan (ADB WAKEUP);
+#   - op schooldagen 10 min vóór vertrek en op het vertrekuur: de kiosk zegt het (script.kindertaken_zeg, enkel kiosk, 95 %);
+#   - op schooldagen om routine.straatcam ('' = niet): moment cockpit → de tablet gaat naar het startscherm (paden.terug).
+# Uit de recorder (configuration.yaml).
+template:
+  - triggers:
+      - trigger: event
+        event_type: kindertaken_routine
+    binary_sensor:
+      - name: Kindertaken routine
+        unique_id: kindertaken_routine
+        state: "true"
+        auto_off: "00:00:30"
+        attributes:
+          moment: "{{ trigger.event.data.moment | default('') }}"
+          # 🔒 vast tot (HH:MM): weekend = kiosk.weekend + 60 min, anders leeg (kaart gebruikt dan routine.ochtendTot)
+          tot: "{{ trigger.event.data.tot | default('') }}"
+
+automation:
+  - id: kindertaken_routine
+    alias: Kindertaken routine
+    description: Kiosk springt aan op het tabblad Routine op het begin van een moment en telt af tot vertrek naar school.
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    variables:
+      instellingen: "{{ state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} }}"
+      thuis: >-
+        {% set ns = namespace(n=0) %}
+        {% for k in instellingen.get('kinderen', []) %}
+          {% if not state_attr('sensor.kindertaken_punten_' ~ k.id, 'weg') %}{% set ns.n = ns.n + 1 %}{% endif %}
+        {% endfor %}
+        {{ ns.n }}
+      school: >-
+        {% set tot = instellingen.get('vakantieTot') or '' %}
+        {{ now().weekday() < 5 and not (tot != '' and now().strftime('%Y-%m-%d') <= tot) and now().strftime('%Y-%m-%d') not in (state_attr('sensor.kindertaken_vrije_dagen', 'dagen') or []) }}
+      moment: >-
+        {% set r = instellingen.get('routine') or {} %}
+        {% set k = r.get('kiosk') or {'ochtend': '06:30', 'naschool': '16:00', 'avond': '18:00'} %}
+        {% set hm = now().strftime('%H:%M') %}
+        {# 🏖️ ouder 03/12: zonder school (weekend, vakantie, vrije dag) springt de kiosk pas om kiosk.weekend (std 07:30), een uur #}
+        {% if not school and (k.get('weekend', '07:30') or '') == hm %}ochtend
+        {% elif school and k.get('ochtend') == hm %}ochtend
+        {% elif school and k.get('naschool') == hm %}naschool
+        {% elif k.get('avond') == hm %}avond
+        {% elif school and (r.get('straatcam') or '') == hm %}cockpit
+        {% endif %}
+      # eigen vertrekuur per kind (routine.vertrekKind, ouder 03/12: Nora de bus om 07:30) → met de naam erbij;
+      # enkel voor kinderen die thuis zijn
+      zeg: >-
+        {% set r = instellingen.get('routine') or {} %}
+        {% set v = r.get('vertrek') or '07:45' %}
+        {% set vk = r.get('vertrekKind') or {} %}
+        {% set n = now().hour * 60 + now().minute %}
+        {% set ns = namespace(gewoon=-1, uit='') %}
+        {% if school %}
+          {% for k in instellingen.get('kinderen', []) if not state_attr('sensor.kindertaken_punten_' ~ k.id, 'weg') %}
+            {% set t = vk.get(k.id) or v %}
+            {% set tm = (t[:2] | int) * 60 + (t[3:5] | int) %}
+            {% if vk.get(k.id) and n == tm - 10 %}{% set ns.uit = ns.uit ~ k.naam ~ ', nog tien minuten, dan moet je vertrekken! ' %}
+            {% elif vk.get(k.id) and n == tm %}{% set ns.uit = ns.uit ~ k.naam ~ ', het is tijd om te vertrekken! Fijne dag! ' %}
+            {% elif not vk.get(k.id) and n in [tm - 10, tm] %}{% set ns.gewoon = tm - n %}
+            {% endif %}
+          {% endfor %}
+        {% endif %}
+        {% if ns.gewoon == 10 %}{% set ns.uit = ns.uit ~ 'Nog tien minuten, dan vertrekken we! Boekentas, schoenen en jas.' %}
+        {% elif ns.gewoon == 0 %}{% set ns.uit = ns.uit ~ 'Het is tijd om te vertrekken! Fijne dag allemaal!' %}
+        {% endif %}
+        {{ ns.uit | trim }}
+    conditions:
+      - condition: template
+        value_template: "{{ thuis | int(0) > 0 and (moment | trim != '' or zeg | trim != '') }}"
+    actions:
+      - action: script.kindertaken_wek
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: "{{ moment | trim != '' }}"
+        then:
+          - event: kindertaken_routine
+            event_data:
+              moment: "{{ moment | trim }}"
+              tot: "{{ (now() + timedelta(minutes=60)).strftime('%H:%M') if not school and moment | trim == 'ochtend' else '' }}"
+      - if:
+          - condition: template
+            value_template: "{{ zeg | trim != '' }}"
+          # 🔕 stil voor de rest van de dag (instellingen.stilTot = vandaag)
+          - condition: template
+            value_template: "{{ (state_attr('sensor.kindertaken_instellingen', 'instellingen') or {}).get('stilTot') != now().strftime('%Y-%m-%d') }}"
+        then:
+          - action: script.kindertaken_zeg
+            continue_on_error: true
+            data:
+              tekst: "{{ zeg | trim }}"
+
+  # ☀️ Kiosk wakker houden 's morgens (ouder 03/12): op schooldagen van het kiosk-uur van de ochtend (std 06:30) tot
+  # routine.ochtendTot (std 08:30) elke 5 min ADB WAKEUP (schermtime-out van de kiosk = 10 min); de kaart houdt de kiosk
+  # zolang op 🧭 Routine (🔒 vast) en keert om ochtendTot terug. Enkel als er een kind thuis is. Uit de recorder.
+  - id: kindertaken_kiosk_ochtend_wakker
+    alias: Kindertaken kiosk ochtend wakker
+    description: Houdt het scherm van de kiosk aan tijdens de ochtendroutine op schooldagen.
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: /5
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set i = state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} %}
+          {% set r = i.get('routine') or {} %}
+          {% set v = i.get('vakantieTot') or '' %}
+          {% set dk = now().strftime('%Y-%m-%d') %}
+          {% set school = now().weekday() < 5 and not (v != '' and dk <= v) and dk not in (state_attr('sensor.kindertaken_vrije_dagen', 'dagen') or []) %}
+          {% set w = (r.get('kiosk') or {}).get('weekend', '07:30') or '' %}
+          {% set van = ((r.get('kiosk') or {}).get('ochtend') or '06:30') if school else w %}
+          {% set tot = (r.get('ochtendTot') or '08:30') if school else ((today_at(w) + timedelta(minutes=60)).strftime('%H:%M') if w else '') %}
+          {% set hm = now().strftime('%H:%M') %}
+          {% set thuis = i.get('kinderen', []) | map(attribute='id') | map('regex_replace', '^', 'sensor.kindertaken_punten_') | map('state_attr', 'weg') | reject('eq', true) | list | count %}
+          {{ van != '' and van <= hm < tot and thuis > 0 }}
+    actions:
+      - action: script.kindertaken_wek
+        continue_on_error: true
+
+
+  # ⏰ Stap een kwartier te laat en nog niet afgevinkt (ouder 03/12: douchen Mats/Lotte/Nora, geen ⭐) → kiosk-dialoog
+  # (event kindertaken_melding, zie packages/kindertaken_hobby.yaml) + de kiosk zegt het. Enkel stappen met meldTeLaat in
+  # instellingen.routines[kind].avond|ochtend, op hun dagen (st.dagen), voor kinderen die thuis zijn. Uur = st.tijd, zonder
+  # school st.tijdW als die er is, bij naSport het einde van de laatste sport-afspraak in de agenda + 15 min (zoals de kaart).
+  # Afgevinkt = log-regel s 'stap', t 'r:<stap-id>' van vandaag in sensor.kindertaken_kind_<id>. Uit de recorder.
+  - id: kindertaken_stap_te_laat
+    alias: Kindertaken stap te laat
+    description: Meldt op de kiosk als een routinestap met melding een kwartier te laat nog niet afgevinkt is (elke 5 min).
+    mode: single
+    triggers:
+      # ouder 03/12: elke 5 min kijken (niet elke minuut); melding in het venster [uur + 15 min, +5 min[
+      - trigger: time_pattern
+        minutes: /5
+    variables:
+      inst: "{{ state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} }}"
+      heeft: >-
+        {% set ns = namespace(j=false) %}
+        {% for k, r in (inst.get('routines') or {}).items() %}{% for m in ['ochtend', 'avond'] %}{% for st in r.get(m) or [] %}{% if st.meldTeLaat %}{% set ns.j = true %}{% endif %}{% endfor %}{% endfor %}{% endfor %}
+        {{ ns.j }}
+    conditions:
+      - condition: template
+        value_template: "{{ heeft }}"
+    actions:
+      - action: calendar.get_events
+        continue_on_error: true
+        target:
+          entity_id: "{{ (inst.get('agenda') or {}).get('entiteit') or '__AGENDA__' }}"
+        data:
+          start_date_time: "{{ today_at() }}"
+          end_date_time: "{{ today_at() + timedelta(days=1) }}"
+        response_variable: ag
+      - variables:
+          lijst: >-
+            {% set ent = (inst.get('agenda') or {}).get('entiteit') or '__AGENDA__' %}
+            {% set evs = ag[ent].events if ag is defined and ent in ag else [] %}
+            {% set namen = (inst.get('agenda') or {}).get('namen') or {} %}
+            {% set dk = now().strftime('%Y-%m-%d') %}
+            {% set v = inst.get('vakantieTot') or '' %}
+            {% set school = now().weekday() < 5 and not (v != '' and dk <= v) and dk not in (state_attr('sensor.kindertaken_vrije_dagen', 'dagen') or []) %}
+            {% set wd = now().isoweekday() % 7 %}
+            {% set hm = now().strftime('%H:%M') %}
+            {% set ns = namespace(uit=[]) %}
+            {% for k in inst.get('kinderen', []) if not state_attr('sensor.kindertaken_punten_' ~ k.id, 'weg') %}
+              {% set r = (inst.get('routines') or {}).get(k.id) or {} %}
+              {% set log = (state_attr('sensor.kindertaken_kind_' ~ k.id, 'stand') or {}).get('log') or [] %}
+              {% for m in ['ochtend', 'avond'] %}
+                {% for st in r.get(m) or [] if st.meldTeLaat and (not st.dagen or wd in st.dagen) %}
+                  {% set t = namespace(u=(st.tijdW if (st.tijdW and not school) else st.tijd) or '') %}
+                  {% if st.naSport %}
+                    {% set alle = [k.naam] + ((namen.get(k.id) or '').split(',') | map('trim') | reject('eq', '') | list) %}
+                    {% set e2 = namespace(m='') %}
+                    {% for e in evs if 'T' in (e.start | string) %}
+                      {% set kl = (e.summary | default('')) | lower %}
+                      {% set raak = namespace(j=false) %}
+                      {% for x in alle %}{% if kl is search('(^|[^a-zà-ÿ])' ~ (x | lower | regex_replace('[^a-z0-9à-ÿ ]', '')) ~ '($|[^a-zà-ÿ])') %}{% set raak.j = true %}{% endif %}{% endfor %}
+                      {% if raak.j and kl is search('zwem|tios|sport|judo|dans|basic|turn|chiro|voetbal|hockey|tennis') %}
+                        {% set eind = (as_datetime(e.end) | as_local).strftime('%H:%M') %}
+                        {% if eind > e2.m %}{% set e2.m = eind %}{% endif %}
+                      {% endif %}
+                    {% endfor %}
+                    {% if e2.m %}{% set mm = (e2.m[:2] | int) * 60 + (e2.m[3:5] | int) + 15 %}{% set t.u = '%02d:%02d' % ((mm // 60) % 24, mm % 60) %}{% endif %}
+                  {% endif %}
+                  {% if t.u %}
+                    {% set mm = (t.u[:2] | int) * 60 + (t.u[3:5] | int) + 15 %}
+                    {% set laat = '%02d:%02d' % ((mm // 60) % 24, mm % 60) %}
+                    {% set gedaan = log | selectattr('s', 'eq', 'stap') | selectattr('t', 'eq', 'r:' ~ st.id) | selectattr('ts', 'ge', today_at().timestamp() | int) | list | count > 0 %}
+                    {% set nuM = (hm[:2] | int) * 60 + (hm[3:5] | int) %}
+                    {% if 0 <= nuM - mm < 5 and not gedaan %}
+                      {% set ns.uit = ns.uit + [{'kid': k.id, 'naam': k.naam, 'stap': st.n, 'e': st.e or '⏰', 'tijd': t.u}] %}
+                    {% endif %}
+                  {% endif %}
+                {% endfor %}
+              {% endfor %}
+            {% endfor %}
+            {{ ns.uit }}
+      - condition: template
+        value_template: "{{ lijst | count > 0 }}"
+      - event: kindertaken_melding
+        event_data:
+          soort: te_laat
+          tekst: "{{ lijst | map(attribute='naam') | join(', ') }}: {{ lijst | map(attribute='stap') | unique | join(', ') | lower }} — een kwartier te laat"
+          lijst: >-
+            {% set ns = namespace(l=[]) %}
+            {% for x in lijst %}{% set ns.l = ns.l + [{'e': x.e, 'wie': x.naam, 'titel': x.stap, 'wanneer': x.tijd, 'beschrijving': 'Nog niet afgevinkt — een kwartier te laat'}] %}{% endfor %}
+            {{ ns.l }}
+      - action: script.kindertaken_wek
+        continue_on_error: true
+      - condition: template
+        value_template: "{{ inst.get('stilTot') != now().strftime('%Y-%m-%d') }}"
+      - action: script.kindertaken_zeg
+        continue_on_error: true
+        data:
+          tekst: >-
+            {% for x in lijst %}{{ x.naam }}, {{ x.stap | lower }} staat nog open. {% endfor %}

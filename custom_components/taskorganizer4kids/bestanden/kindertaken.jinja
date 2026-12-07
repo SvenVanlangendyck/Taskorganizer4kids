@@ -1,0 +1,179 @@
+{#- Kindertaken: wat de Nest in de woonkamer moet zeggen op dit moment (ouder 29–30/11).
+    Gebruikt door automation.kindertaken_herinnering (packages/kindertaken.yaml), zowel in de trigger als voor de tekst.
+    Leeg = niets te zeggen. Twee soorten herinneringen, gegevens uit kt_gegevens() (instellingen + stand):
+      1. per taakje met "klaar tegen" (t.tegen 'HH:MM', wekelijks ook t.tegenDag 0 = zo … 6 = za) en t.herinner:
+         herinnerMin minuten vóór het uur, enkel wie het nog niet deed (gedeeld: zolang niemand het deed)
+         → "Lotte en Nora, nog 10 minuten: boterhammen in de boekentas!"
+      2. per dagmoment (g.herinneringen: moment, tijd, aan, weekend): open vaste taakjes van dat moment
+         (avond ook die van de hele dag), kinderen met dezelfde lijst samen in één zin.
+    Kinderen met weg: true (oudermodus) worden overgeslagen. Taakjes uit 1 worden in 2 niet nog eens genoemd. Inactieve taakjes (inactief: true) en taakjes die vandaag "niet nodig" zijn (log s: nietnodig) worden overgeslagen. Dagnummers zoals in de kaart: 0 = zondag … 6 = zaterdag.
+    Testen: kt_bericht(nu, g) met een eigen tijdstip (datetime) en/of eigen gegevens (dict). -#}
+
+{#- Samengevoegd pakket als JSON (ouder 01/12: configuratie, punten en geschiedenis apart opgeslagen):
+    sensor.kindertaken_instellingen (instellingen) + per kind sensor.kindertaken_punten_<id> (DE WAARHEID: staat =
+    punten, attributen totaal, wens, weg) + sensor.kindertaken_kind_<id> (geschiedenis: log) + hoofdobject
+    sensor.kindertaken (vrijeTeksten, en alles van kinderen zonder eigen sensoren). Valt terug op het oude attribuut
+    gegevens (één pakket). Gebruik: kt_gegevens() | from_json -#}
+{%- macro kt_gegevens() -%}
+{%- set i = state_attr('sensor.kindertaken_instellingen', 'instellingen') -%}
+{%- set h = state_attr('sensor.kindertaken', 'stand') -%}
+{%- if i is mapping and h is mapping -%}
+{%- set ns = namespace(k=[], log=[], eigen=[]) -%}
+{%- for k in i.get('kinderen', []) -%}
+  {%- set ns2 = namespace(k=dict(k, **h.get('kinderen', {}).get(k.id, {}))) -%}
+  {%- set e = state_attr('sensor.kindertaken_kind_' ~ k.id, 'stand') -%}
+  {%- if e is mapping and (e.versie | default(0) | int(0)) > 0 -%}
+    {%- set ns.eigen = ns.eigen + [k.id] -%}
+    {%- set ns.log = ns.log + e.get('log', []) -%}
+    {%- if e.punten is defined -%}{%- set ns2.k = dict(ns2.k, punten=e.punten, totaal=e.get('totaal', 0), wens=e.get('wens'), weg=e.get('weg', false)) -%}{%- endif -%}
+  {%- endif -%}
+  {%- set ps = 'sensor.kindertaken_punten_' ~ k.id -%}
+  {%- if states(ps) | is_number and (state_attr(ps, 'versie') | int(0)) > 0 -%}
+    {%- set ns2.k = dict(ns2.k, punten=states(ps) | int(0), totaal=state_attr(ps, 'totaal') | int(0), wens=state_attr(ps, 'wens'), weg=state_attr(ps, 'weg') == true) -%}
+  {%- endif -%}
+  {%- set ns.k = ns.k + [ns2.k] -%}
+{%- endfor -%}
+{%- set ns.log = ns.log + (h.get('log', []) | rejectattr('k', 'in', ns.eigen) | list) -%}
+{{- dict(i, kinderen=ns.k, log=ns.log | sort(attribute='ts'), versie=h.get('versie', 0)) | to_json -}}
+{%- else -%}
+{{- state_attr('sensor.kindertaken', 'gegevens') | to_json -}}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro kt_namen(lijst, of) -%}
+{{- (lijst[:-1] | join(', ') ~ (' of ' if of else ' en ') ~ lijst[-1]) if lijst | count > 1 else lijst[0] -}}
+{%- endmacro -%}
+
+{%- macro kt_bericht(nu=none, g=none) -%}
+{%- set g = g if g is mapping else (kt_gegevens() | from_json) -%}
+{%- if g is mapping -%}
+{%- set nu = nu if nu else now() -%}
+{%- set hm = nu.strftime('%H:%M') -%}
+{%- set nm = nu.hour * 60 + nu.minute -%}
+{%- set weekend = nu.isoweekday() >= 6 -%}
+{%- set wd = nu.isoweekday() % 7 -%}
+{%- set middernacht = nu.replace(hour=0, minute=0, second=0, microsecond=0) -%}
+{%- set maandag = (middernacht - timedelta(days=nu.weekday())).timestamp() -%}
+{%- set middernacht = middernacht.timestamp() -%}
+{%- set log = g.get('log', []) | selectattr('s', 'eq', 'taak') | list -%}
+{#- ✕ vandaag niet nodig (rood kruisje in de kaart): per kind, of voor iedereen bij een gedeeld taakje -#}
+{%- set nietnodig = g.get('log', []) | selectattr('s', 'eq', 'nietnodig') | selectattr('ts', 'ge', middernacht) | list -%}
+{%- set kinderen = g.get('kinderen', []) | rejectattr('weg', 'defined') | list + (g.get('kinderen', []) | selectattr('weg', 'defined') | rejectattr('weg') | list) -%}
+{%- set ns = namespace(zinnen=[], ids=[], m=[], paren=[]) -%}
+
+{#- 1. taakjes met een uur: herinnering herinnerMin minuten vooraf -#}
+{%- for t in g.get('taken', []) if t.get('herinner') and t.get('tegen') and not t.get('inactief') -%}
+  {%- set p = (t.tegen ~ ':0').split(':') -%}
+  {%- set voor = t.get('herinnerMin', 10) | int(10) -%}
+  {%- set h = t.get('herhaling', 'dagelijks') -%}
+  {%- set vandaag = h in ['dagelijks', 'eenmalig'] or (h == 'dagen' and wd in t.get('dagen', []))
+        or (h == 'wekelijks' and wd == (t.get('tegenDag', 0) | int(0))) -%}
+  {%- if vandaag and (p[0] | int(0)) * 60 + (p[1] | int(0)) - voor == nm -%}
+    {%- set gedaan = log | selectattr('t', 'eq', t.id) | selectattr('ts', 'ge', maandag if h == 'wekelijks' and not t.get('manueel') else middernacht) | list -%}
+    {%- set klaar = t.get('klaar') or {} -%}
+    {%- set max = t.get('max', 1) | int(1) -%}
+    {%- set n2 = namespace(wie=[]) -%}
+    {%- for k in kinderen if k.id in t.get('kinderen', []) or t.get('manueel') -%}
+      {%- if h == 'eenmalig' -%}
+        {%- set open = (klaar | count == 0) if t.get('gedeeld') else (k.id not in klaar) -%}
+      {%- elif t.get('gedeeld') -%}
+        {%- set open = gedaan | count < max -%}
+      {%- else -%}
+        {%- set open = (gedaan | selectattr('k', 'eq', k.id) | list | count) < max -%}
+      {%- endif -%}
+      {%- set nn = nietnodig | selectattr('t', 'eq', t.id) | selectattr('k', 'in', (kinderen | map(attribute='id') | list) if t.get('gedeeld') else [k.id]) | list | count -%}
+      {#- 👪 manuele toewijzing: enkel wie het vandaag van mama/papa kreeg; "niet voor vandaag" zonder kind telt voor iedereen -#}
+      {%- set toe = (not t.get('manueel')) or (g.get('log', []) | selectattr('s', 'eq', 'toewijzing') | selectattr('t', 'eq', t.id) | selectattr('k', 'eq', k.id) | selectattr('ts', 'ge', middernacht) | list | count > 0) -%}
+      {%- set nn = nn + (nietnodig | selectattr('t', 'eq', t.id) | rejectattr('k') | list | count) -%}
+      {%- if open and nn == 0 and toe -%}{%- set n2.wie = n2.wie + [k.naam] -%}{%- endif -%}
+    {%- endfor -%}
+    {%- if n2.wie -%}
+      {%- set naam = t.naam | replace('/', ' of ') | regex_replace('[^0-9A-Za-zÀ-ÿ ,.!?-]', '') | regex_replace(' +', ' ') | trim | lower -%}
+      {%- set wanneer = 'nu' if voor <= 0 else 'nog 1 minuut' if voor == 1 else 'nog ' ~ voor ~ ' minuten' -%}
+      {%- set ns.zinnen = ns.zinnen + [kt_namen(n2.wie, t.get('gedeeld')) ~ ', ' ~ wanneer ~ ': ' ~ naam ~ '!'] -%}
+      {%- set ns.ids = ns.ids + [t.id] -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+
+{#- 2. dagmomenten -#}
+{%- for h in g.get('herinneringen', []) if h.aan and h.tijd == hm and (not weekend or h.weekend) -%}
+  {%- set ns.m = ns.m + [h.moment] -%}
+{%- endfor -%}
+{#- avond: ook 'hele dag' en wat na school nog openstaat -#}
+{%- if 'avond' in ns.m -%}{%- set ns.m = ns.m + ['dag', 'naschool'] -%}{%- endif -%}
+{%- if ns.m -%}
+  {%- for k in kinderen -%}
+    {%- set n2 = namespace(open=[]) -%}
+    {%- for t in g.get('taken', []) if t.get('soort') != 'keuze' and not t.get('inactief') and k.id in t.get('kinderen', []) and t.id not in ns.ids
+         and t.get('moment', 'dag') in ns.m
+         and (t.get('herhaling') == 'dagelijks' or (t.get('herhaling') == 'dagen' and wd in t.get('dagen', []))) -%}
+      {%- set gedaan = log | selectattr('t', 'eq', t.id) | selectattr('k', 'eq', k.id) | selectattr('ts', 'ge', middernacht) | list | count -%}
+      {%- set tussen = t.get('tussen', 0) | int(0) -%}
+      {%- set recent = (log | selectattr('t', 'eq', t.id) | selectattr('ts', 'ge', middernacht - (tussen - 1) * 86400) | selectattr('ts', 'lt', middernacht)
+            | selectattr('k', 'in', (kinderen | map(attribute='id') | list) if t.get('gedeeld') else [k.id]) | list | count) if tussen > 1 else 0 -%}
+      {%- set nn = nietnodig | selectattr('t', 'eq', t.id) | selectattr('k', 'in', (kinderen | map(attribute='id') | list) if t.get('gedeeld') else [k.id]) | list | count -%}
+      {%- if gedaan < (t.get('max', 1) | int(1)) and recent == 0 and nn == 0 -%}
+        {%- set naam = t.naam | replace('/', ' of ') | regex_replace('[^0-9A-Za-zÀ-ÿ ,.!?-]', '') | regex_replace(' +', ' ') | trim | lower -%}
+        {%- if naam not in n2.open -%}{%- set n2.open = n2.open + [naam] -%}{%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- if n2.open -%}{%- set ns.paren = ns.paren + [[kt_namen(n2.open, false), k.naam]] -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set lijsten = ns.paren | map(attribute='0') | unique | list -%}
+  {%- set n3 = namespace(z=[], aantal=0) -%}
+  {%- for l in lijsten -%}
+    {%- set namen = ns.paren | selectattr('0', 'eq', l) | map(attribute='1') | list -%}
+    {%- set n3.z = n3.z + [kt_namen(namen, false) ~ ': ' ~ l] -%}
+    {%- set n3.aantal = namen | count -%}
+  {%- endfor -%}
+  {%- if n3.z | count == 1 -%}
+    {%- set ns.zinnen = ns.zinnen + [n3.z[0] | replace(': ', ', vergeet ' ~ ('jullie' if n3.aantal > 1 else 'je') ~ ' taakjes niet: ', 1) ~ '.'] -%}
+  {%- elif n3.z -%}
+    {%- set ns.zinnen = ns.zinnen + ['Taakjes-tijd! ' ~ n3.z | join('. ') ~ '.'] -%}
+  {%- endif -%}
+{%- endif -%}
+{#- geen punt na een vraag- of uitroepteken ("gemaakt?.") -#}
+{{- ns.zinnen | join(' ') | regex_replace('([?!])\\.', '\\1') -}}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- Automatisch weg/thuis (ouder 30/11): g.wegSchema = [{dag 0 = zo … 6 = za, tijd 'HH:MM', kinderen [ids], actie wissel|weg|thuis}].
+    Om de 2 weken: weken 2 + vanaf (maandag van een week waarin het geldt).
+    Geeft de nieuwe kinderenlijst (JSON) als er op dit moment iets verandert, anders leeg. Gebruikt door
+    automation.kindertaken_weg_schema (packages/kindertaken.yaml). Testen: kt_weg_nu(nu, g). -#}
+{#- om de 2 weken: r.weken = 2 + r.vanaf = maandag (YYYY-MM-DD) van een week waarin het geldt -#}
+{%- macro kt_week_ok(nu, r) -%}
+{%- if (r.get('weken', 1) | int(1)) < 2 or not r.get('vanaf') -%}ja
+{%- else -%}
+{%- set ma = nu.date() - timedelta(days=nu.weekday()) -%}
+{%- set v = strptime(r.vanaf, '%Y-%m-%d').date() -%}
+{%- set v = v - timedelta(days=v.weekday()) -%}
+{{- 'ja' if (((ma - v).days // 7) % (r.weken | int(2))) == 0 else 'nee' -}}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro kt_weg_nu(nu=none, g=none) -%}
+{%- set g = g if g is mapping else (kt_gegevens() | from_json) -%}
+{%- if g is mapping -%}
+{%- set nu = nu if nu else now() -%}
+{%- set hm = nu.strftime('%H:%M') -%}
+{%- set wd = nu.isoweekday() % 7 -%}
+{%- set regels = g.get('wegSchema', []) | selectattr('tijd', 'eq', hm) | list -%}
+{#- 🏖️ regels met vakantieNiet gelden niet in de vakantie (ouder 03/12: Jules/papa; dan beslist de agenda, automation
+    kindertaken_weg_agenda). Vakantie = agenda-item "vakantie" (sensor.kindertaken_vrije_dagen.vakantie) of instellingen.vakantieTot. -#}
+{%- set dk = nu.strftime('%Y-%m-%d') -%}
+{%- set inVak = dk in (state_attr('sensor.kindertaken_vrije_dagen', 'vakantie') or []) or ((g.get('vakantieTot') or '') != '' and dk <= g.get('vakantieTot')) -%}
+{%- set regels = (regels | rejectattr('vakantieNiet') | list) if inVak else regels -%}
+{%- set ns = namespace(k=[], veranderd=false) -%}
+{%- for k in g.get('kinderen', []) -%}
+  {%- set n2 = namespace(w=(k.get('weg') == true)) -%}
+  {%- for r in regels if (r.get('dag') | int(-1)) == wd and k.id in r.get('kinderen', []) and kt_week_ok(nu, r) | trim == 'ja' -%}
+    {%- set n2.w = (not n2.w) if r.get('actie', 'wissel') == 'wissel' else (r.get('actie') == 'weg') -%}
+  {%- endfor -%}
+  {%- if n2.w != (k.get('weg') == true) -%}{%- set ns.veranderd = true -%}{%- endif -%}
+  {%- set ns.k = ns.k + [dict(k, weg=n2.w)] -%}
+{%- endfor -%}
+{%- if ns.veranderd -%}{{ ns.k | to_json }}{%- endif -%}
+{%- endif -%}
+{%- endmacro -%}

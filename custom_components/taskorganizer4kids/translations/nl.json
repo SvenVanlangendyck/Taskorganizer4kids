@@ -1,0 +1,82 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Taskorganizer4kids",
+        "description": "Taakjes, sterren en routines voor de kinderen. Alles behalve de kinderen kan later via Configureren.",
+        "data": {
+          "kinderen": "Kinderen",
+          "ouders": "Ouders",
+          "dashboard": "Pad van het dashboard",
+          "agenda": "Agenda (optioneel)",
+          "kiosk_gebruiker": "Gebruiker op de tablet (optioneel)",
+          "kiosk_notify": "HA-app op de tablet (optioneel)",
+          "kiosk_adb": "Tablet via ADB (optioneel)",
+          "spreker": "Speaker (optioneel)",
+          "tts": "Spraakdienst (optioneel)"
+        },
+        "data_description": {
+          "kinderen": "Naam en leeftijd, gescheiden door komma's: Lotte 6, Mats 9, Nora 12",
+          "ouders": "Bv. Mama, Papa",
+          "dashboard": "Het dashboard met de tabbladen taakjes, routine en slapen (zie README), bv. /kindertaken",
+          "agenda": "Afspraken met de naam van een kind (zwemmen, dans, …) komen in de routine van dat kind",
+          "kiosk_gebruiker": "Op de tablet springt de kaart vanzelf naar Routine/Slapen en toont meldingen — enkel voor deze gebruiker",
+          "kiosk_notify": "notify.mobile_app_… van de tablet: scherm aanzetten en voorlezen",
+          "kiosk_adb": "Alternatief om het scherm aan te zetten (Android TV-integratie met ADB)",
+          "spreker": "Media player waarop herinneringen voorgelezen worden",
+          "tts": "Bv. tts.google_translate_nl_be — nodig samen met een speaker"
+        }
+      }
+    },
+    "error": {
+      "geen_kinderen": "Vul minstens één kind in.",
+      "spreker_tts": "Kies een speaker én een spraakdienst, of geen van beide."
+    },
+    "abort": {
+      "al_ingesteld": "Taskorganizer4kids is al ingesteld; gebruik Configureren."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Taskorganizer4kids",
+        "data": {
+          "kinderen": "Kinderen",
+          "ouders": "Ouders",
+          "dashboard": "Pad van het dashboard",
+          "agenda": "Agenda (optioneel)",
+          "kiosk_gebruiker": "Gebruiker op de tablet (optioneel)",
+          "kiosk_notify": "HA-app op de tablet (optioneel)",
+          "kiosk_adb": "Tablet via ADB (optioneel)",
+          "spreker": "Speaker (optioneel)",
+          "tts": "Spraakdienst (optioneel)"
+        },
+        "data_description": {
+          "kinderen": "Naam en leeftijd, gescheiden door komma's: Lotte 6, Mats 9, Nora 12",
+          "ouders": "Bv. Mama, Papa",
+          "dashboard": "Het dashboard met de tabbladen taakjes, routine en slapen (zie README), bv. /kindertaken",
+          "agenda": "Afspraken met de naam van een kind (zwemmen, dans, …) komen in de routine van dat kind",
+          "kiosk_gebruiker": "Op de tablet springt de kaart vanzelf naar Routine/Slapen en toont meldingen — enkel voor deze gebruiker",
+          "kiosk_notify": "notify.mobile_app_… van de tablet: scherm aanzetten en voorlezen",
+          "kiosk_adb": "Alternatief om het scherm aan te zetten (Android TV-integratie met ADB)",
+          "spreker": "Media player waarop herinneringen voorgelezen worden",
+          "tts": "Bv. tts.google_translate_nl_be — nodig samen met een speaker"
+        }
+      },
+      "lampen": {
+        "title": "Lampen per kind (optioneel)",
+        "description": "Lampen op de kamer van elk kind ({kinderen}): gaan uit op het uur van 'licht uit' en de routine vinkt 💡 Licht uit zelf af."
+      }
+    },
+    "error": {
+      "geen_kinderen": "Vul minstens één kind in.",
+      "spreker_tts": "Kies een speaker én een spraakdienst, of geen van beide."
+    }
+  },
+  "issues": {
+    "packages_uit": {
+      "title": "Taskorganizer4kids: packages staan niet aan",
+      "description": "Voeg dit toe aan configuration.yaml en herstart Home Assistant:\n\n```yaml\nhomeassistant:\n  packages: !include_dir_named packages\n```\n\nDe integratie zet haar bestanden in packages/taskorganizer4kids/."
+    }
+  }
+}

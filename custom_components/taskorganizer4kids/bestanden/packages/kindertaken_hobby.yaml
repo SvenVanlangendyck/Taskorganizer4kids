@@ -1,0 +1,305 @@
+# 📅 Hobby's uit de agenda (ouder 02/12): Google Agenda via het geheime iCal-adres (integratie Remote Calendar, standaard
+# __AGENDA__ (de ouders); te kiezen in Oudermodus → 🧭 Routine → 📅 Hobby's = instellingen.agenda.entiteit).
+# Afspraak met de naam (of bijnaam, instellingen.agenda.namen) van een kind in de titel = hobby van dat kind; trefwoord
+# (instellingen.agenda.hobbys[].woord) bepaalt wat er mee moet (mee) en hoeveel min vooraf vertrekken (vertrek);
+# enkel herkende hobby's, niet als stil (bv. voorwerp). Afspraken zonder trefwoord (oudercontact, huisarts…) = niets.
+# Elke minuut: afspraken van de komende 4 u ophalen; op het uur van de tegel (begin − min vooraf, standaard 10; ouder 03/12)
+# zegt de kiosk het (script.kindertaken_zeg, enkel kiosk, 95 %), enkel voor kinderen die thuis zijn; aan/uit in de oudermodus
+# (🔔 per hobby, agenda.herinner voor alles, agendaStil per gesleepte titel). De kaart toont 🔔 op die tegels.
+# Vrije dagen (ouder 02/12): sensor.kindertaken_vrije_dagen (attribuut dagen = ['YYYY-MM-DD', …] de komende 45 dagen) uit
+# afspraken met "vakantie", "geen school", "vrije dag" of "studiedag" in de titel (hele dag: alle dagen ertussen; met uur: die dag).
+# Telt als 🏖️ vakantie: geen schoolochtend, de avond ervoor het weekend-uur (kaart, kindertaken_bedtijd/_licht_uit/_routine).
+# Uit de recorder (configuration.yaml).
+template:
+  # 💬 meldingen voor de kiosk-dialoog (ouder 03/12): staat = tijdstip van de laatste melding; attribuut recent = de
+  # meldingen van de laatste 24 u (max 10, elk {id, tekst, lijst}); ok = bevestigde sleutels ("<id>#<n>", één per afspraak).
+  # De kaart-module (www/kindertaken-card.js, enkel gebruiker Kiosk) toont elke onbevestigde afspraak tot iemand OK (1 s
+  # ingedrukt) doet → script.kindertaken_melding_ok → event kindertaken_melding_ok → sleutel in ok. Uit de recorder.
+  - triggers:
+      - trigger: event
+        event_type: kindertaken_melding
+        id: melding
+      - trigger: event
+        event_type: kindertaken_melding_ok
+        id: ok
+    sensor:
+      - name: Kindertaken melding
+        unique_id: kindertaken_melding
+        state: "{{ now().isoformat() if trigger.id == 'melding' else states('sensor.kindertaken_melding') }}"
+        attributes:
+          tekst: "{{ trigger.event.data.tekst | default('') if trigger.id == 'melding' else state_attr('sensor.kindertaken_melding', 'tekst') }}"
+          recent: >-
+            {% set grens = (now() - timedelta(hours=24)).isoformat() %}
+            {% set r = state_attr('sensor.kindertaken_melding', 'recent') %}
+            {% set oud = (r if r is list else []) | selectattr('id', 'defined') | selectattr('id', 'gt', grens) | list %}
+            {% if trigger.id == 'melding' %}{% set oud = oud + [{'id': now().isoformat(), 'tekst': trigger.event.data.tekst | default(''), 'lijst': trigger.event.data.lijst | default([])}] %}{% endif %}
+            {{ oud[-10:] }}
+          ok: >-
+            {% set o = state_attr('sensor.kindertaken_melding', 'ok') %}
+            {% set o = o if o is list else [] %}
+            {% if trigger.id == 'ok' and trigger.event.data.key is defined %}{% set o = o + [trigger.event.data.key | string] %}{% endif %}
+            {{ o[-60:] }}
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/30"
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    actions:
+      - variables:
+          ent: "{{ ((state_attr('sensor.kindertaken_instellingen', 'instellingen') or {}).get('agenda') or {}).get('entiteit') or '__AGENDA__' }}"
+      - action: calendar.get_events
+        continue_on_error: true
+        target:
+          entity_id: "{{ ent }}"
+        data:
+          # ook 3 weken terug: een lopende vakantie moet volledig gekend zijn (weg/thuis via de agenda, ouder 03/12)
+          start_date_time: "{{ today_at() - timedelta(days=21) }}"
+          duration:
+            days: 66
+        response_variable: ag
+      - variables:
+          dagen: >-
+            {% set ns = namespace(d=[]) %}
+            {% if ag is defined and ent in ag %}
+              {% for e in ag[ent].events %}
+                {% if (e.summary | default('')) is search('(?i)vakantie|geen school|vrije dag|studiedag') %}
+                  {% set b = as_datetime((e.start | string)[:10] ~ 'T12:00:00') %}
+                  {% set n = 1 if 'T' in (e.start | string) else (as_datetime((e.end | string)[:10] ~ 'T12:00:00') - b).days %}
+                  {% for i in range([n, 1] | max) %}
+                    {% set ns.d = ns.d + [(b + timedelta(days=i)).strftime('%Y-%m-%d')] %}
+                  {% endfor %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
+            {{ ns.d | unique | sort | list }}
+          # enkel echte vakanties (titel met "vakantie"), niet de losse vrije dagen/studiedagen
+          vakantie: >-
+            {% set ns = namespace(d=[]) %}
+            {% if ag is defined and ent in ag %}
+              {% for e in ag[ent].events %}
+                {% if (e.summary | default('')) is search('(?i)vakantie') %}
+                  {% set b = as_datetime((e.start | string)[:10] ~ 'T12:00:00') %}
+                  {% set n = 1 if 'T' in (e.start | string) else (as_datetime((e.end | string)[:10] ~ 'T12:00:00') - b).days %}
+                  {% for i in range([n, 1] | max) %}
+                    {% set ns.d = ns.d + [(b + timedelta(days=i)).strftime('%Y-%m-%d')] %}
+                  {% endfor %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
+            {{ ns.d | unique | sort | list }}
+    sensor:
+      - name: Kindertaken vrije dagen
+        unique_id: kindertaken_vrije_dagen
+        icon: mdi:beach
+        state: "{{ dagen | count }}"
+        attributes:
+          dagen: "{{ dagen }}"
+          vakantie: "{{ vakantie }}"
+
+automation:
+  - id: kindertaken_hobby
+    alias: Kindertaken hobby herinnering
+    description: Kiosk zegt 10 min vooraf en op het vertrekuur wie naar welke hobby moet (uit de agenda).
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    variables:
+      instellingen: "{{ state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} }}"
+      agenda: "{{ (instellingen.get('agenda') or {}).get('entiteit') or '__AGENDA__' }}"
+    conditions:
+      - condition: template
+        value_template: "{{ states(agenda) not in ['unknown', 'unavailable'] }}"
+    actions:
+      - action: calendar.get_events
+        target:
+          entity_id: "{{ agenda }}"
+        data:
+          duration:
+            hours: 4
+        response_variable: agendaLijst
+      - variables:
+          # ouder 03/12: één herinnering op het uur van de tegel = begin − min vooraf (hobby.vertrek, standaard 10; naar een
+          # kind gesleept: 10). Uur in de titel ("16u15") wint. Enkel als instellingen.agenda.herinner niet uit staat, de hobby
+          # niet stil is (🔔 in de oudermodus) en een gesleepte titel niet in instellingen.agendaStil staat.
+          # uit = { z: gesproken zinnen, i: [{wie, titel, beschrijving, waar, vermoedelijk, wanneer}] } voor de kiosk-dialoog
+          uit: >-
+            {% set i = instellingen %}
+            {% set a = i.get('agenda') or {} %}
+            {% set namen = a.get('namen') or {} %}
+            {% set regels = i.get('agendaRegels') or {} %}
+            {% set stilR = i.get('agendaStil') or {} %}
+            {% set hobbys = a.get('hobbys') or [
+                 {'woord': 'zwemmen', 'mee': 'Zwemzak', 'vertrek': 10}, {'woord': 'judo', 'mee': 'Judopak', 'vertrek': 10, 'aan': true},
+                 {'woord': 'dans', 'mee': 'Danskleren', 'vertrek': 10, 'aan': true}, {'woord': 'basic', 'mee': 'Danskleren', 'vertrek': 10, 'aan': true},
+                 {'woord': 'turnen', 'mee': 'Turnkleren', 'vertrek': 10, 'aan': true},
+                 {'woord': 'chiro', 'mee': 'Chiro-uniform', 'vertrek': 10, 'aan': true},
+                 {'woord': 'piano', 'mee': 'Pianoboeken', 'vertrek': 10}, {'woord': 'cello', 'mee': 'Cello', 'vertrek': 10},
+                 {'woord': 'muziek', 'mee': '', 'vertrek': 10}, {'woord': 'woord', 'mee': '', 'vertrek': 10},
+                 {'woord': 'beeldatelier', 'mee': '', 'vertrek': 10}, {'woord': 'tios', 'mee': 'Sportzak', 'vertrek': 10},
+                 {'woord': 'voorwerp', 'mee': '', 'vertrek': 0, 'stil': true},
+                 {'woord': 'tandarts', 'mee': '', 'vertrek': 10}, {'woord': 'huisarts', 'mee': '', 'vertrek': 10},
+                 {'woord': 'dokter', 'mee': '', 'vertrek': 10}, {'woord': 'feest', 'mee': '', 'vertrek': 10}] %}
+            {% set n = now().replace(second=0, microsecond=0) %}
+            {% set ns = namespace(z=[], i=[]) %}
+            {% set waarAI = i.get('agendaWaar') or {} %}
+            {% if a.get('herinner', true) != false %}
+            {% for e in (agendaLijst[agenda].events if agendaLijst is defined and agenda in agendaLijst else []) %}
+              {% if 'T' in (e.start | string) %}
+                {% set titel = e.summary | default('') %}
+                {% set kl = titel | lower %}
+                {% set sleutel = titel | trim | lower | regex_replace('\\s+', ' ') %}
+                {% set regel = regels.get(sleutel) %}
+                {% if regel != 'verberg' and not (kl is search('oudercontact')) %}
+                  {% set hk = namespace(h=none) %}
+                  {% for h in hobbys %}{% if hk.h is none and h.woord and (h.woord | lower) in kl %}{% set hk.h = h %}{% endif %}{% endfor %}
+                  {% set toe = regel if regel is iterable and regel is not string else [] %}
+                  {% if hk.h %}
+                    {% set aan = not hk.h.get('stil', false) %}
+                    {% set minuten = hk.h.vertrek | int(10) %}
+                  {% else %}
+                    {# ouder 03/12: alles met de naam van een kind (of naar een kind gesleept) krijgt een herinnering, behalve de
+                       weg/thuis-tekens (naar/nr) en 08:00 zonder uur in de titel (= iets dat 's morgens mee moet) #}
+                    {% set acht = (as_datetime(e.start) | as_local).strftime('%H:%M') == '08:00' and not (kl is search('[0-9]u')) %}
+                    {% set aan = not stilR.get(sleutel, false) and (toe | count > 0 or not (kl is search('(^|[^a-z])(naar|nr)([^a-z]|$)') or acht)) %}
+                    {% set minuten = 10 %}
+                  {% endif %}
+                  {% if aan %}
+                    {% set m = kl | regex_findall('(?:^|[^0-9])([01]?[0-9]|2[0-3])u([0-5][0-9])?(?![0-9]*\\s*-)') %}
+                    {% set b = as_datetime(e.start) | as_local %}
+                    {% if m %}{% set b = b.replace(hour=m[0][0] | int, minute=(m[0][1] or '0') | int) %}{% endif %}
+                    {% set t = b - timedelta(minutes=minuten) %}
+                    {% set wie = namespace(n=[]) %}
+                    {% for k in instellingen.get('kinderen', []) %}
+                      {% set alle = [k.naam] + ((namen.get(k.id) or '').split(',') | map('trim') | reject('eq', '') | list) %}
+                      {% set raak = namespace(j=k.id in toe) %}
+                      {% for x in alle %}{% if kl is search('(^|[^a-zà-ÿ])' ~ (x | lower | regex_replace('[^a-z0-9à-ÿ ]', '')) ~ '($|[^a-zà-ÿ])') %}{% set raak.j = true %}{% endif %}{% endfor %}
+                      {# ouder 05/12: herhaling enkel voor wie de agenda-stap vandaag nog niet afvinkte (log s 'stap', a = titel) #}
+                      {% set klog = (state_attr('sensor.kindertaken_kind_' ~ k.id, 'stand') or {}).get('log') or [] %}
+                      {% set gedaan = klog | selectattr('s', 'eq', 'stap') | selectattr('a', 'defined') | selectattr('a', 'eq', titel) | selectattr('ts', 'ge', today_at().timestamp() | int) | list | count > 0 %}
+                      {% if raak.j and not gedaan and not state_attr('sensor.kindertaken_punten_' ~ k.id, 'weg') %}{% set wie.n = wie.n + [k.naam] %}{% endif %}
+                    {% endfor %}
+                    {# ouder 05/12: elke 5 min van het uur van de tegel tot het beginuur, zolang niet afgevinkt #}
+                    {% set na = ((n - t).total_seconds() // 60) | int %}
+                    {% set rest = ((b - n).total_seconds() // 60) | int %}
+                    {% if wie.n and t <= n and n <= b and na % 5 == 0 %}
+                      {% set wn = namespace(t=titel) %}
+                      {% for k in instellingen.get('kinderen', []) %}
+                        {% for x in [k.naam] + ((namen.get(k.id) or '').split(',') | map('trim') | reject('eq', '') | list) %}
+                          {% set wn.t = wn.t | regex_replace('(?i)\\b' ~ (x | regex_replace('[^A-Za-z0-9à-ÿ ]', '')) ~ '\\b', ' ') %}
+                        {% endfor %}
+                      {% endfor %}
+                      {% set wat = wn.t | regex_replace('\\(.*?\\)', ' ') | regex_replace('(?i)\\b([01]?[0-9]|2[0-3])u([0-5][0-9])?\\b', ' ') | regex_replace('(?i)(^|\\s)(en|and)(?=\\s|$)|[&+]', ' ') | regex_replace('\\s+', ' ') | trim | lower %}
+                      {% set wat = wat if wat else (hk.h.woord if hk.h else titel) %}
+                      {% set mee = (hk.h.mee if hk.h else '') or '' %}
+                      {% set w = (wie.n[:-1] | join(', ') ~ ' en ' ~ wie.n[-1]) if wie.n | count > 1 else wie.n[0] %}
+                      {% set over = {10: 'tien', 5: 'vijf', 1: 'één'}.get(rest, rest | string) %}
+                      {# ouder 05/12: vanaf de tweede melding iets bozer #}
+                      {% if na == 0 %}{% set zin = w ~ ', ' ~ ('over ' ~ over ~ (' minuut ' if rest == 1 else ' minuten ') if rest > 0 else 'nu ') ~ wat ~ '.' %}
+                      {% elif rest > 0 %}{% set zin = w ~ ', opschieten nu! Over ' ~ over ~ (' minuut ' if rest == 1 else ' minuten ') ~ wat ~ '. Vink het af als je klaar bent!' %}
+                      {% else %}{% set zin = w ~ ', het is nu echt tijd voor ' ~ wat ~ '! Vertrekken!' %}{% endif %}
+                      {% set ns.z = ns.z + [zin ~ ((' Trek je ' ~ (mee | lower) ~ ' aan!' if hk.h.get('aan') else ' Vergeet je ' ~ (mee | lower) ~ ' niet!') if mee else '')] %}
+                      {% set loc = (e.location | default('') or '') | trim %}
+                      {# 💬 dialoog enkel bij de eerste melding (geen stapel dubbele vensters) #}
+                      {% if na == 0 %}{% set ns.i = ns.i + [{'sleutel': sleutel, 'wie': w, 'titel': (wat[:1] | upper) ~ wat[1:], 'beschrijving': ((e.description | default('') or '') ~ ' ' ~ (titel | regex_findall('\\((.*?)\\)') | join(', '))) | trim,
+                          'waar': loc or waarAI.get(sleutel, ''), 'vermoedelijk': not loc and waarAI.get(sleutel, '') != '',
+                          'wanneer': b.strftime('%H:%M'),
+                          'tot': ((as_datetime(e.end) | as_local).strftime('%H:%M') if e.end is defined and 'T' in (e.end | string) and (as_datetime(e.end) | as_local).date() == b.date() and (as_datetime(e.end) | as_local) > b else ''), 'mee': (mee ~ (' aan' if hk.h and hk.h.get('aan') else ' mee')) if mee else ''}] %}{% endif %}
+                    {% endif %}
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {% endif %}
+            {{ {'z': ns.z | join(' '), 'i': ns.i} }}
+      - condition: template
+        value_template: "{{ (uit.z | default('')) | trim != '' }}"
+      # 🔕 stil voor de rest van de dag (instellingen.stilTot = vandaag)
+      - condition: template
+        value_template: "{{ (state_attr('sensor.kindertaken_instellingen', 'instellingen') or {}).get('stilTot') != now().strftime('%Y-%m-%d') }}"
+      - action: script.kindertaken_wek
+        continue_on_error: true
+      # 💬 dialoog op de kiosk met OK (1 s ingedrukt) — ouder 03/12; sensor.kindertaken_melding hieronder, kaart toont het
+      - if:
+          - condition: template
+            value_template: "{{ uit.i | count > 0 }}"
+        then:
+          - event: kindertaken_melding
+            event_data:
+              tekst: "{{ uit.z | trim }}"
+              soort: agenda
+              lijst: "{{ uit.i }}"
+      - action: script.kindertaken_zeg
+        continue_on_error: true
+        data:
+          tekst: "{{ uit.z | trim }}"
+
+  # 💬 kiosk wakker houden zolang er een onbevestigde melding is (ouder 03/12: "kiosk moet blijven tonen tot bevestigd"):
+  # elke 5 min ADB WAKEUP (schermtime-out kiosk = 10 min), tussen 06:30 en 22:00. Uit de recorder.
+  - id: kindertaken_melding_wakker
+    alias: Kindertaken melding wakker
+    description: Houdt het kiosk-scherm aan zolang een agenda-melding niet bevestigd is.
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: /5
+      - trigger: state
+        entity_id: sensor.kindertaken_melding
+    conditions:
+      - condition: time
+        after: "06:30:00"
+        before: "22:00:00"
+      - condition: template
+        value_template: >-
+          {% set ok = state_attr('sensor.kindertaken_melding', 'ok') or [] %}
+          {% set ns = namespace(n=0) %}
+          {% for r in state_attr('sensor.kindertaken_melding', 'recent') or [] %}
+            {% for j in range((r.lijst | count) if r.lijst else 1) %}
+              {% if (r.id ~ '#' ~ j) not in ok %}{% set ns.n = ns.n + 1 %}{% endif %}
+            {% endfor %}
+          {% endfor %}
+          {{ ns.n > 0 }}
+    actions:
+      - action: script.kindertaken_wek
+        continue_on_error: true
+
+  # Agenda elke 15 min opnieuw ophalen tussen 06:00 en 22:00 (ouder 03/12; 's nachts heeft het geen zin): Remote Calendar
+  # haalt het iCal-adres zelf maar 1× per dag op; homeassistant.update_entity forceert dat (getest). Knop 🔄 bovenaan
+  # 🧭 Routine doet hetzelfde op vraag. Uit de recorder.
+  - id: kindertaken_agenda_vernieuwen
+    alias: Kindertaken agenda vernieuwen
+    description: Haalt de gezinsagenda (Remote Calendar) elke 15 minuten opnieuw op, overdag.
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: /15
+    conditions:
+      - condition: time
+        after: "06:00:00"
+        before: "22:00:00"
+    actions:
+      - action: homeassistant.update_entity
+        continue_on_error: true
+        target:
+          entity_id: "{{ ((state_attr('sensor.kindertaken_instellingen', 'instellingen') or {}).get('agenda') or {}).get('entiteit') or '__AGENDA__' }}"
+
+script:
+  # 💬 OK op de kiosk-dialoog (ouder 03/12): de kaart roept dit aan per afspraak (key = "<id>#<n>"); gebruikers mogen geen
+  # events afvuren, wel scripts aanroepen. → sensor.kindertaken_melding attribuut ok.
+  kindertaken_melding_ok:
+    alias: Kindertaken melding bevestigd
+    mode: queued
+    max: 20
+    fields:
+      key:
+        description: sleutel van de bevestigde afspraak ("<id>#<n>")
+        required: true
+        selector:
+          text:
+    sequence:
+      - event: kindertaken_melding_ok
+        event_data:
+          key: "{{ key }}"

@@ -1,0 +1,415 @@
+# Kindertaken (ouder 29/11): taakjes + punten-potje voor Jules (5), Lotte (8), Mats (10) en Nora (12)
+# op het tabblad "Taakjes" van de Cockpit (www/kindertaken-card.js).
+#
+# Opslag in twee delen (ouder 01/12), allebei trigger-templates (bewaard bij herstart/herladen):
+#   - sensor.kindertaken_instellingen, attribuut instellingen = CONFIGURATIE: kinderen (naam, leeftijd, avatar, kleur,
+#     doel), taken, winkel, straffen, momenten, herinneringen, wegSchema, potGrootte, pin, geluid, versie.
+#     Opslaan: script.kindertaken_instellingen_opslaan → event kindertaken_instellingen_opslaan.
+#   - PUNTENTELLING per kind = DE WAARHEID (ouder 01/12): sensor.kindertaken_punten_<id>, staat = punten, attributen
+#     totaal (ooit verdiend), wens (spaardoel), weg (thuis/weg), versie. In de recorder (historiek van de punten).
+#     Opslaan: script.kindertaken_punten_opslaan (kind, stand) → event kindertaken_punten_opslaan.
+#   - GESCHIEDENIS per kind: sensor.kindertaken_kind_<id>, attribuut stand = {versie, log} (21 dagen). Mag veilig
+#     leeggemaakt/verwijderd worden: enkel de geschiedenis is dan weg, de punten blijven.
+#     Opslaan: script.kindertaken_kind_opslaan (kind, stand) → event kindertaken_kind_opslaan.
+#     Eén trigger-blok per kind hieronder (punten + geschiedenis): een NIEUW kind (oudermodus) krijgt pas eigen sensoren
+#     als het hier toegevoegd wordt; tot dan bewaart de kaart alles van dat kind in het hoofdobject (geen dataverlies).
+#   - OPERATIONEEL hoofdobject: sensor.kindertaken, attribuut stand = wat niet bij één kind hoort (vrijeTeksten,
+#     versie) + alles van kinderen zonder eigen sensoren. Opslaan: script.kindertaken_opslaan → kindertaken_opslaan.
+# De kaart voegt beide samen, rekent zelf en stuurt na een wijziging enkel het deel dat veranderde (gewone
+# gebruikers mogen geen events afvuren, wel scripts aanroepen). Staat van elke sensor = zijn versienummer.
+# Oud formaat (één pakket "gegevens" via kindertaken_opslaan, kaart ≤ v50) wordt nog aanvaard en gesplitst, maar enkel
+# met een hoger versienummer dan de huidige stand (een verouderde kaart in een cache kan zo niets overschrijven).
+# Dagelijkse back-up naar Git: kindertaken/instellingen.json, kindertaken/hoofd.json, kindertaken/kinderen/<id>.json
+# (bin/kindertaken_backup.py).
+# Uit de recorder (entiteiten + events), zie configuration.yaml.
+
+script:
+  kindertaken_opslaan:
+    alias: Kindertaken opslaan
+    icon: mdi:star-face
+    mode: queued
+    max: 20
+    fields:
+      stand:
+        description: Operationeel deel (punten per kind, log, versie)
+        selector:
+          object:
+      gegevens:
+        description: Oud formaat (volledig pakket), wordt gesplitst
+        selector:
+          object:
+    sequence:
+      - if:
+          - condition: template
+            value_template: "{{ stand is defined and stand is mapping }}"
+        then:
+          - event: kindertaken_opslaan
+            event_data:
+              stand: "{{ stand }}"
+        else:
+          - event: kindertaken_opslaan
+            event_data:
+              gegevens: "{{ gegevens }}"
+
+  kindertaken_kind_opslaan:
+    alias: Kindertaken kind opslaan
+    icon: mdi:account-star
+    mode: queued
+    max: 30
+    fields:
+      kind:
+        description: id van het kind (jules, lotte, …)
+        required: true
+        selector:
+          text:
+      stand:
+        description: Geschiedenis van dat kind (versie, log)
+        required: true
+        selector:
+          object:
+    sequence:
+      - event: kindertaken_kind_opslaan
+        event_data:
+          kind: "{{ kind }}"
+          stand: "{{ stand }}"
+
+  kindertaken_punten_opslaan:
+    alias: Kindertaken punten opslaan
+    icon: mdi:star
+    mode: queued
+    max: 30
+    fields:
+      kind:
+        description: id van het kind (jules, lotte, …)
+        required: true
+        selector:
+          text:
+      stand:
+        description: Puntentelling van dat kind (punten, totaal, wens, weg, versie)
+        required: true
+        selector:
+          object:
+    sequence:
+      - event: kindertaken_punten_opslaan
+        event_data:
+          kind: "{{ kind }}"
+          stand: "{{ stand }}"
+
+  kindertaken_instellingen_opslaan:
+    alias: Kindertaken instellingen opslaan
+    icon: mdi:cog
+    mode: queued
+    max: 20
+    fields:
+      instellingen:
+        description: Configuratie van de kindertaken-kaart (kinderen, taken, winkel, straffen, momenten, …)
+        required: true
+        selector:
+          object:
+    sequence:
+      - event: kindertaken_instellingen_opslaan
+        event_data:
+          instellingen: "{{ instellingen }}"
+
+template:
+  - trigger:
+      - trigger: event
+        event_type: kindertaken_opslaan
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set e = trigger.event.data %}
+          {% set g = e.gegevens if e.gegevens is mapping else ((e.gegevens | from_json({})) if e.gegevens is defined and e.gegevens is string else {}) %}
+          {{ (e.stand is defined and e.stand is mapping)
+             or (g is mapping and (g.versie | default(0) | int(0)) > (states('sensor.kindertaken') | int(0))) }}
+    sensor:
+      - name: Kindertaken
+        unique_id: kindertaken
+        icon: mdi:star-face
+        state: >-
+          {% set e = trigger.event.data %}
+          {% set d = e.stand if e.stand is defined else e.gegevens %}
+          {% set d = d if d is mapping else d | from_json %}
+          {{ d.versie | default(0) | int(0) }}
+        attributes:
+          stand: >-
+            {% set e = trigger.event.data %}
+            {% if e.stand is defined %}
+              {{ e.stand if e.stand is mapping else e.stand | from_json }}
+            {% else %}
+              {% set g = e.gegevens if e.gegevens is mapping else e.gegevens | from_json %}
+              {% set ns = namespace(k={}) %}
+              {% for k in g.kinderen | default([]) %}
+                {% set ns.k = dict(ns.k, **{k.id: {'punten': k.punten | default(0), 'totaal': k.totaal | default(0), 'wens': k.wens | default(none), 'weg': k.weg | default(false)}}) %}
+              {% endfor %}
+              {{ {'versie': g.versie | default(0), 'kinderen': ns.k, 'log': g.log | default([]), 'vrijeTeksten': g.vrijeTeksten | default([])} }}
+            {% endif %}
+
+  # @@PER_KIND (de integratie herhaalt dit per kind: __ID__ = id, __NAAM__ = naam)
+  # geschiedenis: __NAAM__ (veilig te verwijderen)
+  - triggers:
+      - trigger: event
+        event_type: kindertaken_kind_opslaan
+        event_data:
+          kind: __ID__
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.stand is mapping }}"
+    sensor:
+      - name: Kindertaken geschiedenis __NAAM__
+        unique_id: kindertaken_kind___ID__
+        icon: mdi:account-star
+        state: "{{ trigger.event.data.stand.versie | default(0) | int(0) }}"
+        attributes:
+          stand: "{{ trigger.event.data.stand }}"
+
+  # puntentelling: __NAAM__ (de waarheid; in de recorder)
+  - triggers:
+      - trigger: event
+        event_type: kindertaken_punten_opslaan
+        event_data:
+          kind: __ID__
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.stand is mapping }}"
+    sensor:
+      - name: Kindertaken punten __NAAM__
+        unique_id: kindertaken_punten___ID__
+        icon: mdi:star
+        unit_of_measurement: punten
+        state_class: measurement
+        state: "{{ trigger.event.data.stand.punten | default(0) | int(0) }}"
+        attributes:
+          totaal: "{{ trigger.event.data.stand.totaal | default(0) | int(0) }}"
+          wens: "{{ trigger.event.data.stand.wens | default(none) }}"
+          weg: "{{ trigger.event.data.stand.weg | default(false) == true }}"
+          versie: "{{ trigger.event.data.stand.versie | default(0) | int(0) }}"
+  # @@EINDE_PER_KIND
+
+  # configuratie (ouder 01/12); ook gevuld door het oude formaat (gegevens) via kindertaken_opslaan
+  - triggers:
+      - trigger: event
+        event_type: kindertaken_instellingen_opslaan
+      - trigger: event
+        event_type: kindertaken_opslaan
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set e = trigger.event.data %}
+          {% set g = e.gegevens if e.gegevens is mapping else ((e.gegevens | from_json({})) if e.gegevens is defined and e.gegevens is string else {}) %}
+          {{ (e.instellingen is defined and e.instellingen is mapping)
+             or (g is mapping and (g.versie | default(0) | int(0)) > (states('sensor.kindertaken_instellingen') | int(0))) }}
+    sensor:
+      - name: Kindertaken instellingen
+        unique_id: kindertaken_instellingen
+        icon: mdi:cog
+        state: >-
+          {% set e = trigger.event.data %}
+          {% set d = e.instellingen if e.instellingen is defined else e.gegevens %}
+          {% set d = d if d is mapping else d | from_json %}
+          {{ d.versie | default(0) | int(0) }}
+        attributes:
+          instellingen: >-
+            {% set e = trigger.event.data %}
+            {% if e.instellingen is defined %}
+              {{ e.instellingen if e.instellingen is mapping else e.instellingen | from_json }}
+            {% else %}
+              {% set g = e.gegevens if e.gegevens is mapping else e.gegevens | from_json %}
+              {% set ns = namespace(d={}, k=[]) %}
+              {% for sl, v in g.items() if sl not in ['log', 'vrijeTeksten', 'versie', 'kinderen'] %}
+                {% set ns.d = dict(ns.d, **{sl: v}) %}
+              {% endfor %}
+              {% for k in g.kinderen | default([]) %}
+                {% set n2 = namespace(x={}) %}
+                {% for a, v in k.items() if a not in ['punten', 'totaal', 'wens', 'weg'] %}
+                  {% set n2.x = dict(n2.x, **{a: v}) %}
+                {% endfor %}
+                {% set ns.k = ns.k + [n2.x] %}
+              {% endfor %}
+              {{ dict(ns.d, kinderen=ns.k, versie=g.versie | default(0)) }}
+            {% endif %}
+
+# Nest-herinnering (ouder 29/11, uitgebreid 30/11): de Nest in de woonkamer zegt
+#   - per taakje met "klaar tegen"-uur en 🔊 aan: X minuten vooraf wie het nog moet doen
+#     ("Lotte en Nora, nog 10 minuten: boterhammen in de boekentas!"; gedeeld: "Mats of Nora, …");
+#   - op de uren van de dagmomenten (oudermodus → Instellingen): welke vaste taakjes van dat moment nog open staan
+#     (avond: ook die van de hele dag).
+# De tekst komt uit custom_templates/kindertaken.jinja (kt_bericht); leeg = niets te zeggen = de automatisatie start niet.
+# Twee triggers (even/oneven minuut): een template-trigger vuurt pas opnieuw nadat hij eerst onwaar werd, zo werken
+# herinneringen in twee opeenvolgende minuten toch allebei. Enkel 07:00–20:30. Uit de recorder.
+automation:
+  - id: kindertaken_herinnering
+    alias: Kindertaken herinnering
+    description: De kiosk (sinds 02/12, eerst Nest woonkamer) zegt welke taakjes nog open staan (uur vóór een "klaar tegen"-taakje en uren van de dagmomenten, ingesteld op het tabblad Taakjes).
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: template
+        id: even
+        value_template: >-
+          {% from 'kindertaken.jinja' import kt_bericht %}
+          {{ now().minute % 2 == 0 and kt_bericht() | trim | length > 0 }}
+      - trigger: template
+        id: oneven
+        value_template: >-
+          {% from 'kindertaken.jinja' import kt_bericht %}
+          {{ now().minute % 2 == 1 and kt_bericht() | trim | length > 0 }}
+    conditions:
+      - condition: time
+        after: "07:00:00"
+        before: "20:30:00"
+    actions:
+      - variables:
+          bericht: >-
+            {% from 'kindertaken.jinja' import kt_bericht %}
+            {{ kt_bericht() | trim }}
+      - condition: template
+        value_template: "{{ bericht | length > 0 }}"
+      # 🔕 stil voor de rest van de dag (knop bovenaan 🧭 Routine, instellingen.stilTot = vandaag; ouder 03/12)
+      - condition: template
+        value_template: "{{ (state_attr('sensor.kindertaken_instellingen', 'instellingen') or {}).get('stilTot') != now().strftime('%Y-%m-%d') }}"
+      # via script.kindertaken_zeg: enkel kiosk, mediavolume 95 %
+      - action: script.kindertaken_zeg
+        continue_on_error: true
+        data:
+          tekst: "{{ bericht }}"
+
+# Automatisch weg/thuis (ouder 30/11): op de momenten uit de oudermodus (Instellingen → 🧳 Automatisch weg/thuis,
+# gegevens.wegSchema) de "weg"-vlag van de gekozen kinderen wisselen of zetten (beurtrol + Nest slaan wie weg is over).
+# Rekenwerk in custom_templates/kindertaken.jinja (kt_weg_nu); slaat enkel de stand van de betrokken kinderen op.
+# Twee template-triggers (even/oneven minuut) zoals de herinnering. Uit de recorder.
+  - id: kindertaken_weg_schema
+    alias: Kindertaken weg/thuis schema
+    description: Zet kinderen automatisch op weg/thuis op de momenten uit de oudermodus van het tabblad Taakjes.
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >-
+          {% from 'kindertaken.jinja' import kt_weg_nu %}
+          {{ now().minute % 2 == 0 and kt_weg_nu() | trim | length > 0 }}
+      - trigger: template
+        value_template: >-
+          {% from 'kindertaken.jinja' import kt_weg_nu %}
+          {{ now().minute % 2 == 1 and kt_weg_nu() | trim | length > 0 }}
+    actions:
+      - variables:
+          nieuw: >-
+            {% from 'kindertaken.jinja' import kt_weg_nu %}
+            {{ kt_weg_nu() | trim }}
+      - condition: template
+        value_template: "{{ nieuw | string | length > 2 }}"
+      # enkel de puntensensor (attribuut weg) van de kinderen bij wie weg/thuis verandert; zonder eigen sensor: hoofdobject
+      - variables:
+          oud: >-
+            {% from 'kindertaken.jinja' import kt_gegevens %}
+            {{ (kt_gegevens() | from_json).kinderen }}
+      - repeat:
+          for_each: "{{ nieuw if nieuw is list else (nieuw | from_json) }}"
+          sequence:
+            - variables:
+                oudkind: "{{ (oud | selectattr('id', 'eq', repeat.item.id) | list | first) | default({}) }}"
+                was: "{{ oudkind.get('weg') == true }}"
+                wordt: "{{ repeat.item.weg == true }}"
+                ps: "{{ 'sensor.kindertaken_punten_' ~ repeat.item.id }}"
+                eigen: "{{ states(ps) | is_number and (state_attr(ps, 'versie') | int(0)) > 0 }}"
+            - if:
+                - condition: template
+                  value_template: "{{ was != wordt }}"
+              then:
+                - if:
+                    - condition: template
+                      value_template: "{{ eigen }}"
+                  then:
+                    - action: script.kindertaken_punten_opslaan
+                      data:
+                        kind: "{{ repeat.item.id }}"
+                        stand: >-
+                          {{ {'punten': states(ps) | int(0), 'totaal': state_attr(ps, 'totaal') | int(0),
+                              'wens': state_attr(ps, 'wens'), 'weg': wordt,
+                              'versie': (state_attr(ps, 'versie') | int(0)) + 1} }}
+                  else:
+                    - action: script.kindertaken_opslaan
+                      data:
+                        stand: >-
+                          {% set h = state_attr('sensor.kindertaken', 'stand') %}
+                          {% set hk = h.kinderen | default({}) %}
+                          {{ dict(h, kinderen=dict(hk, **{repeat.item.id: dict(hk.get(repeat.item.id, {}), weg=wordt)}), versie=(h.versie | int(0)) + 1) }}
+
+  # 🏖️ Weg/thuis via de agenda in de vakantie (ouder 03/12: Jules gaat 1 op de 2 weekends naar papa, behalve in de vakanties —
+  # dan beslist de agenda). Agenda-item met de naam van een kind en "naar"/"nr" (bv. "Jules nr papa") dat (deels) in de vakantie
+  # valt: begin → weg, einde → thuis. Vakantie = agenda-item "vakantie" (sensor.kindertaken_vrije_dagen.vakantie) of
+  # instellingen.vakantieTot. Buiten de vakantie doet het wegSchema het werk (regels met vakantieNiet slaan de vakantie over). Uit de recorder.
+  - id: kindertaken_weg_agenda
+    alias: Kindertaken weg/thuis via agenda in vakantie
+    description: Zet een kind op weg/thuis volgens een "naar"-afspraak in de agenda tijdens de vakantie.
+    mode: queued
+    max: 5
+    triggers:
+      - trigger: calendar
+        event: start
+        entity_id: __AGENDA__
+        id: start
+      - trigger: calendar
+        event: end
+        entity_id: __AGENDA__
+        id: einde
+    variables:
+      ev: "{{ trigger.calendar_event }}"
+      titel: "{{ ev.summary | default('') }}"
+      inst: "{{ state_attr('sensor.kindertaken_instellingen', 'instellingen') or {} }}"
+      vakantie: >-
+        {% set vk = state_attr('sensor.kindertaken_vrije_dagen', 'vakantie') or [] %}
+        {% set tot = inst.get('vakantieTot') or '' %}
+        {% set b = as_datetime((ev.start | string)[:10] ~ 'T12:00:00') %}
+        {% set n = 1 if 'T' in (ev.start | string) else [((as_datetime((ev.end | string)[:10] ~ 'T12:00:00') - b).days), 1] | max %}
+        {% set ns = namespace(j=false) %}
+        {% for i in range(n) %}{% set d = (b + timedelta(days=i)).strftime('%Y-%m-%d') %}{% if d in vk or (tot != '' and d <= tot and d >= (now() - timedelta(days=21)).strftime('%Y-%m-%d')) %}{% set ns.j = true %}{% endif %}{% endfor %}
+        {{ ns.j }}
+      kids: >-
+        {% set kl = titel | lower %}
+        {% set namen = (inst.get('agenda') or {}).get('namen') or {'jules': 'Juul', 'nora': 'Noor'} %}
+        {% set ns = namespace(k=[]) %}
+        {% if kl is search('(^|[^a-z])(naar|nr)([^a-z]|$)') %}
+          {% for k in inst.get('kinderen', []) %}
+            {% for x in [k.naam] + ((namen.get(k.id) or '').split(',') | map('trim') | reject('eq', '') | list) %}
+              {% if kl is search('(^|[^a-zà-ÿ])' ~ (x | lower | regex_replace('[^a-z0-9à-ÿ ]', '')) ~ '($|[^a-zà-ÿ])') and k.id not in ns.k %}{% set ns.k = ns.k + [k.id] %}{% endif %}
+            {% endfor %}
+          {% endfor %}
+        {% endif %}
+        {{ ns.k }}
+      wordt: "{{ trigger.id == 'start' }}"
+    conditions:
+      - condition: template
+        value_template: "{{ vakantie and kids | count > 0 }}"
+    actions:
+      - repeat:
+          for_each: "{{ kids }}"
+          sequence:
+            - variables:
+                ps: "{{ 'sensor.kindertaken_punten_' ~ repeat.item }}"
+                eigen: "{{ states(ps) | is_number and (state_attr(ps, 'versie') | int(0)) > 0 }}"
+                was: "{{ state_attr(ps, 'weg') == true }}"
+            - condition: template
+              value_template: "{{ was != wordt }}"
+            - if:
+                - condition: template
+                  value_template: "{{ eigen }}"
+              then:
+                - action: script.kindertaken_punten_opslaan
+                  data:
+                    kind: "{{ repeat.item }}"
+                    stand: >-
+                      {{ {'punten': states(ps) | int(0), 'totaal': state_attr(ps, 'totaal') | int(0),
+                          'wens': state_attr(ps, 'wens'), 'weg': wordt,
+                          'versie': (state_attr(ps, 'versie') | int(0)) + 1} }}
+              else:
+                - action: script.kindertaken_opslaan
+                  data:
+                    stand: >-
+                      {% set h = state_attr('sensor.kindertaken', 'stand') %}
+                      {% set hk = h.kinderen | default({}) %}
+                      {{ dict(h, kinderen=dict(hk, **{repeat.item: dict(hk.get(repeat.item, {}), weg=wordt)}), versie=(h.versie | int(0)) + 1) }}
+            - action: logbook.log
+              data:
+                name: Kindertaken weg/thuis via agenda
+                message: "{{ repeat.item }} {{ 'weg' if wordt else 'thuis' }} (vakantie, agenda: {{ titel }})"
