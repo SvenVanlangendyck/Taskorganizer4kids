@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
@@ -17,8 +19,16 @@ KINDEREN = "Lotte 6, Mats 9, Zoë-Anne 11, Jules 4, Nora 13, Mats 7"
 
 
 @pytest.fixture(autouse=True)
-def _aangepast(enable_custom_integrations):
-    yield
+def _aangepast(enable_custom_integrations, hass):
+    # frontend/http bestaan niet in de testomgeving: als geladen markeren, de kaart niet registreren
+    hass.config.components.update({"frontend", "http"})
+    with patch("custom_components.taskorganizer4kids._kaart", AsyncMock()):
+        yield
+
+
+@pytest.fixture
+def expected_lingering_timers() -> bool:
+    return True  # auto_off- en time_pattern-timers van de pakketten
 
 
 async def test_flow_maakt_entry(hass: HomeAssistant) -> None:
