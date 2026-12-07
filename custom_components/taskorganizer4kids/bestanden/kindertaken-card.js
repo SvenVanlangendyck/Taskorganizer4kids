@@ -590,6 +590,9 @@
     /* overzicht */
     .kinderen { display:grid; grid-template-columns: repeat(4, 1fr); gap: clamp(8px, 1.6vw, 18px); }
     @media (max-width: 640px) { .kinderen { grid-template-columns: repeat(2, 1fr); } }
+    /* 5–6 kinderen: 3 per rij (staande tablet), 7–8: 4 per rij */
+    .kinderen:has(> :nth-child(5)), .rraster:not(.week):has(> :nth-child(5)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kinderen:has(> :nth-child(7)), .rraster:not(.week):has(> :nth-child(7)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .kindkaart { position:relative; border:3px solid var(--k3); border-radius:28px; padding: 14px 8px 16px; text-align:center;
       background: linear-gradient(165deg, var(--k2), var(--k4)); box-shadow: 0 10px 24px rgba(0,0,0,.35), inset 0 2px 0 rgba(255,255,255,.25);
       transition: transform .15s; display:flex; flex-direction:column; align-items:center; gap:6px; }
