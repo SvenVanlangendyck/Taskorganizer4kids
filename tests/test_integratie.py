@@ -84,3 +84,21 @@ async def test_ha_laadt_de_pakketten(hass: HomeAssistant) -> None:
     assert len(autos) >= 8, autos
     for a in autos:
         assert hass.states.get(a).state == "on", a
+
+
+async def test_opties_met_lampen(hass: HomeAssistant) -> None:
+    Path(hass.config.path("configuration.yaml")).write_text("homeassistant:\n  packages: !include_dir_named packages\n")
+    entry = MockConfigEntry(domain=DOMAIN, data={"kinderen": "Lotte 6, Mats 9", "ouders": "Mama", "dashboard": "/kindertaken"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    res = await hass.config_entries.options.async_init(entry.entry_id)
+    assert res["step_id"] == "init"
+    res = await hass.config_entries.options.async_configure(res["flow_id"], {"kinderen": "Lotte 6, Mats 9, Nora 12", "ouders": "Mama", "dashboard": "/kindertaken"})
+    assert res["step_id"] == "lampen"
+    res = await hass.config_entries.options.async_configure(res["flow_id"], {"lotte": ["light.kamer_lotte"]})
+    assert res["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options["lampen"] == {"lotte": ["light.kamer_lotte"]}
+    cfg = Path(hass.config.path("packages/taskorganizer4kids/kindertaken_config.yaml")).read_text()
+    assert "Nora" in cfg and "light.kamer_lotte" in cfg
