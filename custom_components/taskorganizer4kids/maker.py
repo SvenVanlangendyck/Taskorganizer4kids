@@ -56,10 +56,36 @@ def maak_pakketten(opties: dict) -> dict[str, str]:
             )
 
         s = PER_KIND.sub(herhaal, s)
-        s = s.replace("__AGENDA__", agenda)
+        if opties.get("agenda"):
+            s = s.replace("__AGENDA__", agenda)
+        else:
+            s = zonder_agenda(s)
         uit[bron.name] = s
     uit["kindertaken_config.yaml"] = maak_config(opties, kinderen)
     return uit
+
+
+AGENDA_WEG = {"kindertaken_weg_agenda", "kindertaken_hobby", "kindertaken_agenda_vernieuwen"}
+GET_EVENTS_AG = re.compile(r"      - action: calendar\.get_events\n(?:        .*\n)*?        response_variable: ag\n")
+
+
+def zonder_agenda(tekst: str) -> str:
+    """Geen agenda gekozen: wat enkel met een agenda zin heeft weglaten (anders fouten in het logboek).
+    Blijft: alles met de agenda als optie ("stap te laat" zonder agenda = vaste uren)."""
+    import yaml
+
+    if "__AGENDA__" not in tekst and "calendar." not in tekst:
+        return tekst
+    tekst = GET_EVENTS_AG.sub("", tekst)  # stap te laat: geen agenda ophalen (ag niet gedefinieerd = geen afspraken)
+    d = yaml.safe_load(tekst) or {}
+    if isinstance(d.get("automation"), list):
+        d["automation"] = [x for x in d["automation"] if x.get("id") not in AGENDA_WEG]
+    if isinstance(d.get("template"), list):
+        d["template"] = [x for x in d["template"] if "calendar.get_events" not in str(x)]
+    d = {k: v for k, v in d.items() if v not in ([], {}, None)}
+    uit = yaml.safe_dump(d, allow_unicode=True, sort_keys=False, width=4096).replace("__AGENDA__", "")
+    assert "calendar." not in uit, "agenda-onderdeel vergeten"
+    return "# Zonder agenda: onderdelen met een agenda weggelaten (kies een agenda via Configureren).\n" + uit
 
 
 def maak_config(opties: dict, kinderen: list[dict] | None = None) -> str:

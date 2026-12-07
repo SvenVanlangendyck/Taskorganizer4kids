@@ -77,6 +77,14 @@
     "packages_uit": {
       "title": "Taskorganizer4kids: packages staan niet aan",
       "description": "Voeg dit toe aan configuration.yaml en herstart Home Assistant:\n\n```yaml\nhomeassistant:\n  packages: !include_dir_named packages\n```\n\nDe integratie zet haar bestanden in packages/taskorganizer4kids/."
+    },
+    "packages_merge": {
+      "title": "Taskorganizer4kids: packages met !include_dir_merge_named",
+      "description": "De integratie heeft `!include_dir_named` nodig. Pas in configuration.yaml de regel aan naar:\n\n```yaml\nhomeassistant:\n  packages: !include_dir_named packages\n```\n\nStaan er in packages/ al bestanden in het merge-formaat (een naam bovenaan elk bestand), zet die dan in een submap die je apart laadt, of vraag hulp via GitHub. Herstart daarna Home Assistant."
+    },
+    "herstart_nodig": {
+      "title": "Taskorganizer4kids: herstart nodig",
+      "description": "De bestanden van Taskorganizer4kids staan klaar, maar Home Assistant heeft ze nog niet ingelezen (script.kindertaken_opslaan ontbreekt). Herstart Home Assistant. Blijft deze melding na de herstart, kijk dan in Instellingen → Systeem → Logboeken naar fouten met 'kindertaken' of 'package'."
     }
   }
 }

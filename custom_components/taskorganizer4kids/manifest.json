@@ -1,14 +1,19 @@
 {
   "domain": "taskorganizer4kids",
   "name": "Taskorganizer4kids",
-  "codeowners": ["@SvenVanlangendyck"],
+  "codeowners": [
+    "@SvenVanlangendyck"
+  ],
   "config_flow": true,
-  "dependencies": ["frontend", "http"],
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
   "documentation": "https://github.com/SvenVanlangendyck/Taskorganizer4kids",
   "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/SvenVanlangendyck/Taskorganizer4kids/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

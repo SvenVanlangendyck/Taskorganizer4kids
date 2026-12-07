@@ -9,7 +9,6 @@ De gegevens van het gezin (taakjes, sterren, geschiedenis) staan in de sensoren 
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import shutil
 from pathlib import Path
@@ -52,12 +51,19 @@ def _schrijf(config_map: str, opties: dict) -> bool:
     return veranderd
 
 
-def _packages_aan(config_map: str) -> bool:
+def _packages_stand(config_map: str) -> str:
+    """'ok' (!include_dir_named), 'merge' (!include_dir_merge_named: werkt niet met deze bestanden), of 'uit'."""
     try:
         tekst = (Path(config_map) / "configuration.yaml").read_text(encoding="utf-8")
     except OSError:
-        return False
-    return any(r.strip().startswith("packages:") and not r.strip().startswith("#") for r in tekst.splitlines())
+        return "uit"
+    for r in tekst.splitlines():
+        r = r.split("#", 1)[0].strip()
+        if r.startswith("packages:"):
+            if "!include_dir_merge_named" in r:
+                return "merge"
+            return "ok" if "!include_dir_named" in r else "uit"
+    return "uit"
 
 
 def _verwijder(config_map: str) -> None:
@@ -80,34 +86,73 @@ async def _herlaad(hass: HomeAssistant) -> None:
                 _LOGGER.warning("Herladen %s.%s mislukt: %s", domein, dienst, err)
 
 
-async def _kaart(hass: HomeAssistant) -> None:
-    if hass.data.get(f"{DOMAIN}_kaart"):
-        return
-    hass.data[f"{DOMAIN}_kaart"] = True
-    await hass.http.async_register_static_paths([StaticPathConfig(URL_BASIS, str(BESTANDEN), True)])
-    inhoud = await hass.async_add_executor_job((BESTANDEN / KAART).read_bytes)
-    add_extra_js_url(hass, f"{URL_BASIS}/{KAART}?v={hashlib.sha1(inhoud).hexdigest()[:10]}")
+async def _kaart(hass: HomeAssistant) -> str:
+    """Kaart serveren en in elk dashboard laden; geeft de URL (met versie tegen de cache)."""
+    if not hass.data.get(f"{DOMAIN}_kaart"):
+        await hass.http.async_register_static_paths([StaticPathConfig(URL_BASIS, str(BESTANDEN), False)])
+        inhoud = await hass.async_add_executor_job((BESTANDEN / KAART).read_bytes)
+        hass.data[f"{DOMAIN}_kaart"] = f"{URL_BASIS}/{KAART}?v={hashlib.sha1(inhoud).hexdigest()[:10]}"
+        add_extra_js_url(hass, hass.data[f"{DOMAIN}_kaart"])
+    return hass.data[f"{DOMAIN}_kaart"]
+
+
+async def _resource(hass: HomeAssistant, url: str) -> None:
+    """Kaart ook als dashboard-resource (opslagmodus): werkt ook als extra_module_url niet geladen wordt."""
+    try:
+        from homeassistant.components.lovelace.const import LOVELACE_DATA  # noqa: PLC0415
+
+        data = hass.data.get(LOVELACE_DATA)
+        res = getattr(data, "resources", None)
+    except ImportError:  # oudere HA
+        data = hass.data.get("lovelace")
+        res = data.get("resources") if isinstance(data, dict) else None
+    if res is None or not hasattr(res, "async_create_item"):
+        return  # YAML-modus: dan volstaat extra_module_url
+    try:
+        if not getattr(res, "loaded", True):
+            await res.async_load()
+            res.loaded = True
+        basis = url.split("?")[0]
+        for item in res.async_items():
+            if str(item.get("url", "")).split("?")[0] == basis:
+                if item.get("url") != url:
+                    await res.async_update_item(item["id"], {"res_type": "module", "url": url})
+                return
+        await res.async_create_item({"res_type": "module", "url": url})
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Kaart niet als resource geregistreerd: %s", err)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     opties = {**entry.data, **entry.options}
-    await _kaart(hass)
-    veranderd = await hass.async_add_executor_job(_schrijf, hass.config.path(), opties)
-    if not await hass.async_add_executor_job(_packages_aan, hass.config.path()):
+    url = await _kaart(hass)
+    stand = await hass.async_add_executor_job(_packages_stand, hass.config.path())
+    for sleutel in ("packages_uit", "packages_merge", "herstart_nodig"):
+        ir.async_delete_issue(hass, DOMAIN, sleutel)
+    if stand != "ok":
         ir.async_create_issue(
-            hass, DOMAIN, "packages_uit", is_fixable=False, severity=ir.IssueSeverity.ERROR,
-            translation_key="packages_uit", learn_more_url="https://github.com/SvenVanlangendyck/Taskorganizer4kids#installatie",
+            hass, DOMAIN, "packages_merge" if stand == "merge" else "packages_uit", is_fixable=False,
+            severity=ir.IssueSeverity.ERROR, translation_key="packages_merge" if stand == "merge" else "packages_uit",
+            learn_more_url="https://github.com/SvenVanlangendyck/Taskorganizer4kids#installatie",
         )
-    else:
-        ir.async_delete_issue(hass, DOMAIN, "packages_uit")
-        if veranderd:
-            if hass.state is CoreState.running:
-                await _herlaad(hass)
-            else:
-                async def _na_start(_event) -> None:
-                    await _herlaad(hass)
+        return True
+    veranderd = await hass.async_add_executor_job(_schrijf, hass.config.path(), opties)
 
-                hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _na_start)
+    async def _klaar(_event=None) -> None:
+        await _resource(hass, url)
+        # ook herladen als de bestanden er al stonden maar HA ze nog niet inlas (script ontbreekt)
+        if veranderd or hass.states.get("script.kindertaken_opslaan") is None:
+            await _herlaad(hass)
+        if hass.states.get("script.kindertaken_opslaan") is None:
+            ir.async_create_issue(
+                hass, DOMAIN, "herstart_nodig", is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                translation_key="herstart_nodig",
+            )
+
+    if hass.state is CoreState.running:
+        await _klaar()
+    else:
+        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _klaar))
     entry.async_on_unload(entry.add_update_listener(_opties_gewijzigd))
     return True
 

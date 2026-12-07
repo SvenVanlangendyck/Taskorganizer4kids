@@ -25,13 +25,15 @@ homeassistant:
   packages: !include_dir_named packages
 ```
 
-Staat er al een `packages:`-regel, laat die dan staan. Het moet wel een *map* zijn (`!include_dir_named` of `!include_dir_merge_named`), want de integratie zet haar bestanden in `packages/taskorganizer4kids/`. Herstart daarna Home Assistant.
+Staat er al een `packages:`-regel met `!include_dir_named`, dan is het goed. **`!include_dir_merge_named` werkt niet**: de integratie meldt dat dan onder Instellingen → Systeem → Reparaties. De integratie zet haar bestanden in `packages/taskorganizer4kids/`. Herstart daarna Home Assistant.
 
 ### 2. Via HACS
 
 1. HACS → ⋮ → **Aangepaste repositories** → `https://github.com/SvenVanlangendyck/Taskorganizer4kids`, type **Integratie**.
 2. Zoek **Taskorganizer4kids** → Downloaden → herstart Home Assistant.
 3. Instellingen → Apparaten & diensten → **Integratie toevoegen** → Taskorganizer4kids.
+4. **Herlaad daarna de pagina** (Ctrl+F5; in de app: Instellingen → Companion-app → Foutopsporing → Frontend-cache wissen), anders meldt het dashboard "Custom element doesn't exist: kindertaken-card".
+5. Verschijnt onder Reparaties "herstart nodig", herstart Home Assistant dan één keer.
 
 ### 3. Instellen
 

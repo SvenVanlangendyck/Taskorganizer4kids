@@ -102,3 +102,19 @@ async def test_opties_met_lampen(hass: HomeAssistant) -> None:
     assert entry.options["lampen"] == {"lotte": ["light.kamer_lotte"]}
     cfg = Path(hass.config.path("packages/taskorganizer4kids/kindertaken_config.yaml")).read_text()
     assert "Nora" in cfg and "light.kamer_lotte" in cfg
+
+
+async def test_toevoegen_terwijl_ha_draait(hass: HomeAssistant) -> None:
+    """Scenario van een echte installatie: HA draait al met script/template/automation, daarna de integratie toevoegen."""
+    Path(hass.config.path("configuration.yaml")).write_text(
+        "homeassistant:\n  packages: !include_dir_named packages\nscript:\nautomation:\ntemplate:\n")
+    for domein in ("homeassistant", "script", "automation", "template"):
+        assert await async_setup_component(hass, domein, {})
+    await hass.async_start()
+    await hass.async_block_till_done()
+    entry = MockConfigEntry(domain=DOMAIN, data={"kinderen": KINDEREN, "ouders": "Mama", "dashboard": "/kindertaken"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("script.kindertaken_opslaan") is not None
+    assert hass.states.get("script.kindertaken_instellingen_opslaan") is not None
