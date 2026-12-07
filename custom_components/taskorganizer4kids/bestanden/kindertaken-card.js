@@ -209,6 +209,41 @@
     ].concat(TAKEN_LEEFTIJD()),
     log: [],
   });
+  // ⚙️ kinderen van de opgeslagen gegevens gelijkzetten met sensor.kindertaken_config (Taskorganizer4kids):
+  // volgorde/naam/leeftijd uit de config; bestaande gegevens (avatar, kleur, sterren, wens) blijven; een kind dat niet meer
+  // in de config staat verdwijnt enkel zonder sterren. Taakjes van verdwenen kinderen gaan naar de kinderen met de dichtste
+  // leeftijd (voorbeeldkinderen jules/lotte/mats/nora = 5/8/10/12 j). Geeft true als er iets veranderde.
+  function ktKinderenGelijk(d) {
+    if (!KT_CFG || !Array.isArray(KT_CFG.kinderen) || !KT_CFG.kinderen.length) return false;
+    const KLEUR = ['#ff9f1c', '#ff5fa2', '#a46bff', '#1ccfb0', '#4cc9f0', '#f72585', '#80ed99', '#ffd166'];
+    const oud = d.kinderen || [];
+    const cfgIds = KT_CFG.kinderen.map((k) => k.id);
+    const bezet = new Set(oud.filter((k) => cfgIds.includes(k.id)).flatMap((k) => [k.avatar, k.kleur]));
+    const vrij = (lijst, i) => { const x = lijst.find((v) => !bezet.has(v)) || lijst[i % lijst.length]; bezet.add(x); return x; };
+    const nieuw = KT_CFG.kinderen.map((c, i) => {
+      const o = oud.find((k) => k.id === c.id);
+      const basis = o ? {} : { avatar: vrij(AVATARS, i), kleur: vrij(KLEUR, i) };
+      return Object.assign({ wens: null, punten: 0, totaal: 0 }, basis, o || {},
+        { id: c.id, naam: c.naam || c.id, leeftijd: +c.leeftijd || (o && o.leeftijd) || 8 });
+    });
+    const blijft = oud.filter((k) => !cfgIds.includes(k.id) && ((+k.punten || 0) > 0 || (+k.totaal || 0) > 0));
+    const weg = oud.filter((k) => !cfgIds.includes(k.id) && !blijft.includes(k));
+    const voor = JSON.stringify(oud.map((k) => [k.id, k.naam, k.leeftijd]));
+    d.kinderen = nieuw.concat(blijft);
+    if (weg.length) {
+      const PROFIEL = { jules: 5, lotte: 8, mats: 10, nora: 12 };
+      const lft = (id) => { const k = weg.find((x) => x.id === id); return k ? (+k.leeftijd || PROFIEL[id] || 8) : null; };
+      const dichtst = (a) => nieuw.filter((c) => !oud.some((k) => k.id === c.id))
+        .filter((c) => { const l = [5, 8, 10, 12].reduce((b, p) => (Math.abs(p - c.leeftijd) < Math.abs(b - c.leeftijd) ? p : b)); return l === [5, 8, 10, 12].reduce((b, p) => (Math.abs(p - a) < Math.abs(b - a) ? p : b)); })
+        .map((c) => c.id);
+      (d.taken || []).forEach((t) => {
+        const ks = t.kinderen || [];
+        const extra = ks.filter((x) => weg.some((k) => k.id === x)).flatMap((x) => dichtst(lft(x)));
+        t.kinderen = [...new Set(ks.filter((x) => !weg.some((k) => k.id === x)).concat(extra))];
+      });
+    }
+    return voor !== JSON.stringify(d.kinderen.map((k) => [k.id, k.naam, k.leeftijd]));
+  }
   // ⚙️ met sensor.kindertaken_config: eigen kinderen; taakjes voor kinderen die er niet zijn → voor iedereen
   function ktStandaard(d) {
     if (!KT_CFG || !Array.isArray(KT_CFG.kinderen) || !KT_CFG.kinderen.length) return d;
@@ -1566,7 +1601,15 @@
         this._lokaal = null;
       }
       if (!srv) return null;
-      if (this._srvRef !== srv) { this._srvRef = srv; this._srvKopie = this._normaliseer(kloon(srv)); }
+      if (this._srvRef !== srv || this._cfgRef !== KT_CFG) {
+        this._srvRef = srv; this._cfgRef = KT_CFG;
+        this._srvKopie = this._normaliseer(kloon(srv));
+        if (ktKinderenGelijk(this._srvKopie)) {
+          // eenmalig opslaan (sleutel = gewenste kinderen), daarna staat het zo op de server
+          const sl = this._srvKopie.kinderen.map((k) => k.id + ':' + k.naam).join(',');
+          if (this._cfgSync !== sl) { this._cfgSync = sl; setTimeout(() => this._wijzig(() => {}), 0); }
+        }
+      }
       return this._srvKopie;
     }
 
@@ -1915,6 +1958,12 @@
       const d = this._data();
       const s = this._scherm;
       this._sleutel = this._sleutelNu(d);
+      if (!d && !KT_CFG) {
+        // ⚙️ Taskorganizer4kids: zonder sensor.kindertaken_config niet starten (anders voorbeeldkinderen i.p.v. de eigen)
+        this._main.innerHTML = `<div class="kop"><div class="titel">⭐ Taakjes</div></div>
+          <div class="vraag">Taskorganizer4kids is nog niet klaar: sensor.kindertaken_config ontbreekt.<br>Kijk onder Instellingen → Systeem → Reparaties, of herstart Home Assistant.</div>`;
+        return;
+      }
       if (!d) {
         // nog nooit opgeslagen (sensor ontbreekt of 'unknown') → startknop; 'unavailable' = HA start nog op
         const st = this._hassStatus();
